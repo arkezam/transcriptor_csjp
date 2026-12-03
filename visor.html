@@ -1,0 +1,952 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visor de transcripción</title>
+<!--
+  Visor local del MVP: abre este archivo en Chrome/Edge/Firefox y elige la carpeta data/.
+  Lee output/<id>/<modelo>/transcript.json (o work/<id>/asr_<modelo>.json si aún no hay
+  diarización), work/<id>/diar.json y el audio (work/<id>/audio.wav o input/<id>.*).
+  No usa internet: los archivos se leen en el navegador y no salen del equipo.
+-->
+<style>
+:root {
+  --bg: #f5f6f8; --panel: #ffffff; --text: #1a1d21; --muted: #5f6875; --line: #e2e5ea; --line-soft: #eef0f3;
+  --accent: #2456d3; --accent-2: #8fb0f5; --on-accent: #ffffff; --accent-soft: #e9effd; --active-bg: #f2f5fb;
+  --hit: #ffe27a; --hit-mark: #c98200; --cur-bg: #1a1d21; --cur-fg: #ffffff;
+  --warn: #b45309; --warn-2: #e8b27a; --track: #eef0f3; --gap-fill: rgba(180, 83, 9, .13);
+  --lane: 14px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e1115; --panel: #161a20; --text: #e5e8ec; --muted: #9aa3ae; --line: #262c35; --line-soft: #1e232b;
+    --accent: #7ea3ff; --accent-2: #3f5fa8; --on-accent: #0e1115; --accent-soft: #1c2640; --active-bg: #1a1f28;
+    --hit: #6d5714; --hit-mark: #f0b429; --cur-bg: #e5e8ec; --cur-fg: #0e1115;
+    --warn: #f0a050; --warn-2: #8a5a2b; --track: #1d222a; --gap-fill: rgba(240, 160, 80, .14);
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg); color: var(--text); display: flex; flex-direction: column;
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+button, input, select { font: inherit; color: inherit; }
+code { font-size: .92em; background: var(--line-soft); padding: 1px 5px; border-radius: 4px; }
+.mono { font-variant-numeric: tabular-nums; }
+.small { font-size: 13px; }
+.muted { color: var(--muted); }
+.warn { color: var(--warn); }
+
+/* barra superior */
+.top {
+  display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between;
+  padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line);
+}
+.top h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: -.01em; }
+.top .sub { color: var(--muted); font-size: 13px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 14px;
+  border-radius: 8px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; font-size: 14px;
+  white-space: nowrap;
+}
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.sm { height: 30px; padding: 0 10px; font-size: 13px; }
+.btn.icon { width: 30px; padding: 0; }
+.btn.toggle[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+select, input[type=search], input[type=text] {
+  height: 34px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 0 10px; font-size: 14px; min-width: 0;
+}
+input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#runSel { max-width: 340px; }
+.notice { padding: 10px 20px; background: var(--accent-soft); border-bottom: 1px solid var(--line); font-size: 14px; }
+
+/* estado vacío */
+.empty { flex: 1; display: grid; place-items: center; padding: 24px 16px; }
+.empty .card { max-width: 560px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 24px 28px; }
+.empty h2 { margin: 0 0 10px; font-size: 18px; }
+.empty ol { padding-left: 20px; margin: 0 0 14px; }
+.empty li { margin: 6px 0; }
+
+/* reproductor y línea de tiempo */
+#app { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.player { background: var(--panel); border-bottom: 1px solid var(--line); padding: 10px 20px 14px; display: grid; gap: 10px; }
+.prow { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+audio { flex: 1 1 380px; min-width: 0; height: 40px; }
+#noAudio { flex: 1 1 380px; }
+.ctrls { display: flex; gap: 10px; align-items: center; }
+.ctrls select { height: 30px; font-size: 13px; }
+.now { display: flex; gap: 10px; align-items: center; font-size: 14px; margin-left: auto; }
+.now-spk { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.now-spk i, .lane-labels i, .r .sp i { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
+.timeline { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 10px; }
+.lane-labels { padding-top: 6px; }
+.lane-labels div {
+  height: var(--lane); line-height: var(--lane); font-size: 11px; color: var(--muted);
+  display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden;
+}
+.lane-labels span { overflow: hidden; text-overflow: ellipsis; }
+.lanes { position: relative; cursor: pointer; }
+.lanes canvas { display: block; width: 100%; }
+.playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; }
+.tip {
+  position: absolute; bottom: calc(100% + 4px); transform: translateX(-50%); pointer-events: none; white-space: nowrap;
+  background: var(--text); color: var(--bg); font-size: 12px; padding: 2px 7px; border-radius: 4px; z-index: 2;
+}
+
+/* paneles */
+.main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 420px; }
+.pane { min-height: 0; display: flex; flex-direction: column; }
+.pane-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 10px 20px; border-bottom: 1px solid var(--line); }
+.search { display: flex; gap: 6px; align-items: center; flex: 1 1 320px; }
+.search input { flex: 1; }
+.chip { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; background: var(--accent-soft); padding: 4px 10px; border-radius: 999px; }
+.chk { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); cursor: pointer; }
+
+/* transcripción */
+.scroll { flex: 1; min-height: 0; overflow: auto; padding: 6px 20px 45vh; }
+.utt { border-left: 3px solid var(--c); padding: 6px 12px 8px 14px; margin: 10px 0; border-radius: 0 8px 8px 0; max-width: 860px; }
+.utt.active { background: var(--active-bg); }
+.utt header { display: flex; gap: 10px; align-items: baseline; font-size: 13px; }
+.utt .spk { font-weight: 650; background: none; border: 0; padding: 0; cursor: pointer; }
+.utt .spk:hover { text-decoration: underline; }
+.utt .ts { color: var(--muted); background: none; border: 0; padding: 0; cursor: pointer; font-variant-numeric: tabular-nums; }
+.utt .ts:hover { color: var(--accent); }
+.utt p { margin: 2px 0 0; font-size: 16px; line-height: 1.7; }
+.w { cursor: pointer; border-radius: 3px; padding: 1px 1px; margin: 0 -1px; }
+.w:hover { background: var(--accent-soft); }
+.flag .w.dq { text-decoration: underline dotted var(--warn) 2px; text-underline-offset: 4px; }
+.w.hit { background: var(--hit); }
+.w.hit-cur { outline: 2px solid var(--hit-mark); }
+.w.cur { background: var(--cur-bg); color: var(--cur-fg); }
+.gapdiv { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; margin: 16px 0; max-width: 860px; }
+.gapdiv::before, .gapdiv::after { content: ""; flex: 1; border-top: 1px dashed var(--line); }
+
+/* panel lateral */
+.side { border-left: 1px solid var(--line); background: var(--panel); }
+.tabs { display: flex; gap: 2px; padding: 0 10px; border-bottom: 1px solid var(--line); overflow-x: auto; flex: none; }
+.tabs button {
+  border: 0; background: none; padding: 11px 10px 9px; font-size: 14px; color: var(--muted); cursor: pointer;
+  border-bottom: 2px solid transparent; white-space: nowrap;
+}
+.tabs button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.tab { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px 24px; }
+#tab-log { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.hint { margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+.callout { font-size: 13px; background: var(--accent-soft); padding: 10px 12px; border-radius: 8px; }
+.callout.warn { background: var(--gap-fill); color: inherit; }
+
+.spk-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.spk-list li { border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: 8px; padding: 10px 12px; display: grid; gap: 6px; }
+.spk-list .row { display: flex; gap: 8px; align-items: center; }
+.spk-list input { flex: 1; font-weight: 600; height: 32px; }
+.spk-list .btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.spk-list .stats { font-size: 12px; color: var(--muted); }
+.badge { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+.log-filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.log-filters input { flex: 1 1 100%; height: 30px; font-size: 13px; }
+.log-filters select { flex: 1 1 0; min-width: 0; height: 30px; font-size: 13px; }
+.r { display: grid; grid-template-columns: 38px 58px minmax(0, 1fr) 100px 70px; gap: 6px; align-items: center; height: 30px; padding: 0 14px; font-size: 13px; }
+.no-spk .r { grid-template-columns: 38px 58px minmax(0, 1fr); }
+.no-spk .sp, .no-spk .how, .no-spk #logSpk, .no-spk #logHow { display: none !important; }
+.r > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.r .n, .r .t { color: var(--muted); font-variant-numeric: tabular-nums; }
+.r .sp { display: flex; align-items: center; gap: 6px; }
+.r .sp b { font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
+.log-head { font-size: 12px; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--line); flex: none; }
+.vlist { flex: 1; min-height: 0; overflow: auto; position: relative; }
+.vspacer { position: relative; }
+.vlist .r { position: absolute; left: 0; right: 0; cursor: pointer; border-bottom: 1px solid var(--line-soft); }
+.vlist .r:hover { background: var(--accent-soft); }
+.vlist .r.dq .how { color: var(--warn); font-weight: 600; }
+.vlist .r.cur, .vlist .r.cur .n, .vlist .r.cur .t, .vlist .r.cur .how { background: var(--cur-bg); color: var(--cur-fg); }
+.log-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--line); flex: none; }
+
+.kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 14px; margin: 0 0 6px; font-size: 14px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.tab h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 20px 0 8px; }
+.stack { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--track); }
+.legend { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; font-size: 13px; }
+.legend li { display: grid; grid-template-columns: 10px 1fr; gap: 8px; align-items: baseline; }
+.legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.q-solape { background: var(--accent); } .q-cercano { background: var(--accent-2); }
+.q-vecino { background: var(--warn); } .q-suavizado { background: var(--warn-2); }
+.gaplist { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; font-size: 14px; }
+.row-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+
+@media (max-width: 900px) {
+  html, body { height: auto; }
+  .top, .player, .pane-head { padding-left: 16px; padding-right: 16px; }
+  .player { position: sticky; top: 0; z-index: 5; }
+  .now { margin-left: 0; }
+  .timeline { grid-template-columns: 84px minmax(0, 1fr); }
+  .main { display: block; }
+  .scroll { height: 62vh; padding: 6px 16px 30vh; }
+  .side { border-left: 0; border-top: 1px solid var(--line); }
+  .tab { max-height: 70vh; }
+  #tab-log { height: 70vh; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>Visor de transcripción</h1>
+    <div class="sub" id="runInfo">Audio sincronizado con palabras y hablantes</div>
+  </div>
+  <div class="actions">
+    <select id="runSel" aria-label="Audiencia y modelo" hidden></select>
+    <label class="btn primary">Abrir carpeta data<input type="file" id="dirInput" webkitdirectory multiple hidden></label>
+  </div>
+</header>
+<div id="notice" class="notice" role="status" hidden></div>
+
+<section id="empty" class="empty">
+  <div class="card">
+    <h2>Abre los resultados del proyecto</h2>
+ </div>
+</section>
+
+<section id="app" hidden>
+  <div class="player">
+    <div class="prow">
+      <audio id="audio" controls preload="metadata"></audio>
+      <div id="noAudio" class="warn small" hidden>No se encontró el audio de esta audiencia (work/&lt;id&gt;/audio.wav o input/&lt;id&gt;.*). Se muestra solo el texto.</div>
+      <div class="ctrls">
+        <label class="small muted">Velocidad
+          <select id="speed">
+            <option value="0.75">0,75×</option><option value="1" selected>1×</option><option value="1.25">1,25×</option>
+            <option value="1.5">1,5×</option><option value="1.75">1,75×</option><option value="2">2×</option>
+          </select>
+        </label>
+        <button id="followBtn" class="btn sm toggle" aria-pressed="true" title="Desplazar el texto con el audio">Seguir audio</button>
+      </div>
+      <div class="now"><span id="nowTime" class="mono">00:00</span><span id="nowSpk" class="now-spk"></span></div>
+    </div>
+    <div class="timeline">
+      <div class="lane-labels" id="laneLabels"></div>
+      <div class="lanes" id="lanes" title=""><canvas id="tl"></canvas><div class="playhead" id="playhead"></div><div class="tip" id="tip" hidden></div></div>
+    </div>
+  </div>
+
+  <main class="main">
+    <section class="pane">
+      <div class="pane-head">
+        <div class="search">
+          <input id="q" type="search" placeholder="Buscar palabra o frase  ( / )" autocomplete="off" aria-label="Buscar en la transcripción">
+          <span id="qCount" class="small muted mono"></span>
+          <button class="btn sm icon" id="qPrev" title="Anterior (Mayús+Enter)" aria-label="Resultado anterior">↑</button>
+          <button class="btn sm icon" id="qNext" title="Siguiente (Enter)" aria-label="Resultado siguiente">↓</button>
+        </div>
+        <span id="soloChip" class="chip" hidden></span>
+        <label class="chk small" title="Palabras cuyo hablante se dedujo sin voz detectada (vecino) o se corrigió (suavizado)"><input type="checkbox" id="flagChk" checked> Subrayar asignaciones dudosas</label>
+      </div>
+      <div class="scroll flag" id="transcript"></div>
+    </section>
+
+    <aside class="pane side">
+      <nav class="tabs" role="tablist">
+        <button data-tab="spk" role="tab">Hablantes</button>
+        <button data-tab="log" role="tab">Registro de palabras</button>
+        <button data-tab="sum" role="tab">Resumen</button>
+      </nav>
+      <div class="tab" id="tab-spk" role="tabpanel"></div>
+      <div class="tab" id="tab-log" role="tabpanel" hidden>
+        <div class="log-filters">
+          <input id="logQ" type="search" placeholder="Filtrar palabra" aria-label="Filtrar palabra">
+          <select id="logSpk" aria-label="Filtrar por hablante"></select>
+          <select id="logHow" aria-label="Filtrar por asignación">
+            <option value="">Toda asignación</option>
+            <option value="dq">Solo dudosas</option>
+            <option value="solape">Solape</option>
+            <option value="cercano">Cercanía</option>
+            <option value="vecino">Vecino</option>
+            <option value="suavizado">Suavizado</option>
+          </select>
+        </div>
+        <div class="r log-head"><span>#</span><span>Inicio</span><span>Palabra</span><span class="sp">Hablante</span><span class="how">Asignación</span></div>
+        <div class="vlist" id="vlist"><div class="vspacer" id="vspacer"></div></div>
+        <div class="log-foot"><span id="logCount" class="small muted"></span><button class="btn sm" id="csvBtn">Descargar CSV</button></div>
+      </div>
+      <div class="tab" id="tab-sum" role="tabpanel" hidden></div>
+    </aside>
+  </main>
+</section>
+
+<script>
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('visor:' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('visor:' + k, JSON.stringify(v)); } catch { /* sin almacenamiento */ } },
+};
+
+const PALETTE = ['#3b82f6', '#f59e0b', '#10b981', '#ec4899', '#8b5cf6', '#06b6d4', '#ef4444', '#84cc16', '#f97316', '#14b8a6', '#a855f7', '#eab308'];
+const NEUTRAL = '#8a94a3';
+const HOW = { solape: 'Solape', cercano: 'Cercanía', vecino: 'Vecino', suavizado: 'Suavizado' };
+const HOW_HELP = {
+  solape: 'coincide con un tramo de voz del hablante',
+  cercano: 'cayó en un hueco y se asignó al tramo de voz más cercano',
+  vecino: 'sin voz detectada cerca: heredó el hablante de la palabra vecina (revisar)',
+  suavizado: 'isla corta corregida al hablante que la rodea (revisar)',
+};
+const DOUBTFUL = new Set(['vecino', 'suavizado']);
+const GAP_S = 10;     // tramos sin palabras que se señalan
+const ROW = 30;       // alto de fila del registro (px)
+const LANE = 14, TOP = 6;
+const AUDIO_EXT = /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|webm|mp4|mkv|mov|wma)$/i;
+
+const audio = $('#audio');
+let runs = [], R = null, names = {}, audioUrl = null;
+let curWord = -1, curUtt = -1, followIdx = -2, raf = 0, rowsRaf = 0, vt = 0, follow = true, solo = null;
+let hits = [], hitLen = 1, hitPos = -1, marked = [], searchedQ = '';
+
+/* ---------- utilidades ---------- */
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const norm = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+const sanitize = s => s.replace(/[^A-Za-z0-9._-]/g, '_');   // igual que el ID de run.sh
+const pad = n => String(n).padStart(2, '0');
+const num = n => n.toLocaleString('es');
+function fmt(t, tenths) {
+  t = Math.max(0, +t || 0);
+  const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = Math.floor(t % 60);
+  return (h ? h + ':' + pad(m) : pad(m)) + ':' + pad(s) + (tenths ? '.' + (Math.floor(t * 10) % 10) : '');
+}
+function hms(t) { t = Math.round(t); return `${pad(Math.floor(t / 3600))}:${pad(Math.floor(t % 3600 / 60))}:${pad(t % 60)}`; }
+function dur(s) {
+  s = Math.round(s);
+  if (s < 60) return s + ' s';
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), r = s % 60;
+  return h ? `${h} h ${m} min` : `${m} min${r ? ' ' + r + ' s' : ''}`;
+}
+function lastLE(arr, t) {   // último índice con start <= t
+  let lo = 0, hi = arr.length - 1, ans = -1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (arr[mid].start <= t) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
+  return ans;
+}
+const debounce = (fn, ms) => { let id; return (...a) => { clearTimeout(id); id = setTimeout(() => fn(...a), ms); }; };
+const nameOf = sid => sid == null ? '' : (names[sid] || R.spk[sid]?.label || sid);
+const colorOf = sid => (R && R.spk[sid]?.color) || NEUTRAL;
+const now = () => (R && R.audioOk ? audio.currentTime : vt);
+function notice(msg) { const n = $('#notice'); n.textContent = msg || ''; n.hidden = !msg; }
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/* ---------- carpeta y corridas ---------- */
+$('#dirInput').addEventListener('change', e => { indexFiles([...e.target.files]); e.target.value = ''; });
+$('#runSel').addEventListener('change', e => loadRun(runs[+e.target.value]));
+
+function indexFiles(files) {
+  const map = new Map(), per = {};
+  const run = (id, tag) => { const key = id + '/' + tag; if (!map.has(key)) map.set(key, { key, id, tag }); return map.get(key); };
+  const of = id => per[id] || (per[id] = {});
+  for (const f of files) {
+    const p = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
+    let m;
+    if ((m = p.match(/(?:^|\/)output\/([^/]+)\/([^/]+)\/transcript\.json$/))) run(m[1], m[2]).transcript = f;
+    else if ((m = p.match(/(?:^|\/)work\/([^/]+)\/asr_([^/]+)\.json$/))) run(m[1], m[2]).asr = f;
+    else if ((m = p.match(/(?:^|\/)work\/([^/]+)\/diar\.json$/))) of(m[1]).diar = f;
+    else if ((m = p.match(/(?:^|\/)work\/([^/]+)\/audio\.wav$/))) of(m[1]).wav = f;
+    else if ((m = p.match(/(?:^|\/)input\/([^/]+)$/)) && AUDIO_EXT.test(m[1])) of(sanitize(m[1].replace(/\.[^.]+$/, ''))).input = f;
+  }
+  runs = [...map.values()].sort((a, b) => a.id.localeCompare(b.id) || a.tag.localeCompare(b.tag));
+  for (const r of runs) { const x = per[r.id] || {}; r.diar = x.diar; r.audio = x.wav || x.input; }
+  const sel = $('#runSel');
+  sel.innerHTML = runs.map((r, k) => `<option value="${k}">${esc(r.id)} · ${esc(r.tag)}${r.transcript ? '' : ' (sin hablantes)'}</option>`).join('');
+  sel.hidden = !runs.length;
+  if (!runs.length) {
+    notice('No hay resultados en la carpeta elegida. Elige la carpeta data del proyecto (la que contiene work y output).');
+    return;
+  }
+  notice('');
+  const k = Math.max(0, runs.findIndex(r => r.key === store.get('lastRun')));
+  sel.value = k;
+  loadRun(runs[k]);
+}
+
+async function loadRun(run) {
+  const read = async f => {
+    if (!f) return null;
+    try { return JSON.parse(await f.text()); } catch (e) { throw new Error(`${f.webkitRelativePath || f.name}: ${e.message}`); }
+  };
+  let tr, asr = null, diar;
+  try {
+    tr = await read(run.transcript);
+    if (!tr) asr = await read(run.asr);
+    diar = await read(run.diar);
+  } catch (e) { notice('No se pudo leer ' + e.message); return; }
+  if (!(tr || asr)?.words?.length) { notice(`${run.id} · ${run.tag}: el archivo no tiene palabras.`); return; }
+  notice('');
+  store.set('lastRun', run.key);
+  audio.pause();
+  R = build(run, tr, asr, diar);
+  names = store.get('names:' + run.id, {});
+  solo = null; curWord = -1; curUtt = -1; followIdx = -2; vt = 0;
+  setupAudio();
+  $('#empty').hidden = true;
+  $('#app').hidden = false;
+  renderAll();
+}
+
+/* ---------- modelo de datos ---------- */
+function group(words, same) {
+  const utts = [];
+  words.forEach((w, i) => {
+    const u = utts[utts.length - 1];
+    if (u && same(w, u, i)) { u.end = w.end; u.i1 = i + 1; }
+    else utts.push({ start: w.start, end: w.end, sid: w.speaker, i0: i, i1: i + 1 });
+  });
+  return utts;
+}
+
+function build(run, tr, asr, diar) {
+  const src = tr || asr;
+  const words = src.words.map(w => ({
+    word: String(w.word), start: +w.start, end: +w.end,
+    speaker: tr ? (w.speaker ?? null) : null, how: tr ? (w.how ?? null) : null,
+  }));
+  const m = {
+    run, hasSpk: !!tr, words, qa: tr?.qa || null, speakers: [], spk: {}, audioOk: false,
+    duration: tr?.meta?.duration_s ?? asr?.duration_s ?? diar?.duration_s ?? (words[words.length - 1]?.end || 0),
+    meta: { asr: tr?.meta?.asr_model ?? asr?.model, diar: tr?.meta?.diar_pipeline ?? diar?.pipeline },
+  };
+  const addSpk = (sid, info = {}) => {
+    if (sid == null || m.spk[sid]) return;
+    const s = {
+      sid, label: info.label || sid, color: PALETTE[m.speakers.length % PALETTE.length],
+      talk: info.talk_time_s ?? null, count: info.intervenciones ?? null, identified: info.identified || null,
+    };
+    m.speakers.push(s); m.spk[sid] = s;
+  };
+  if (tr) {
+    for (const [sid, info] of Object.entries(tr.speakers || {})) addSpk(sid, info);
+    for (const w of words) addSpk(w.speaker);
+  }
+  for (const t of diar?.exclusive_turns || []) addSpk(t.speaker);
+
+  if (tr) {   // mismas intervenciones que merge.py
+    const maxPause = tr.meta?.params?.max_pause ?? 5;
+    m.utts = group(words, (w, u) => w.speaker === u.sid && w.start - u.end <= maxPause);
+  } else {    // solo ASR: párrafos por segmentos del modelo
+    const segs = (asr.segments || []).slice().sort((a, b) => a.start - b.start);
+    if (segs.length) {
+      let s = 0;
+      const segOf = words.map(w => { while (s < segs.length - 1 && w.start >= segs[s].end - 0.01) s++; return s; });
+      m.utts = group(words, (w, u, i) => segOf[i] === segOf[u.i0]);
+    } else {
+      m.utts = group(words, (w, u) => w.start - u.end <= 1.5);
+    }
+  }
+
+  const turns = diar?.exclusive_turns?.map(t => ({ start: +t.start, end: +t.end, sid: t.speaker }))
+    ?? m.utts.map(u => ({ start: u.start, end: u.end, sid: u.sid }));
+  m.turns = turns;
+  const talk = {};
+  for (const t of turns) talk[t.sid] = (talk[t.sid] || 0) + (t.end - t.start);
+  for (const s of m.speakers) {
+    if (s.talk == null) s.talk = talk[s.sid] || 0;
+    if (s.count == null) s.count = m.utts.filter(u => u.sid === s.sid).length;
+    const first = m.utts.find(u => u.sid === s.sid && u.end - u.start >= 3) || m.utts.find(u => u.sid === s.sid);
+    s.sample = first ? first.start : null;
+  }
+  m.lanes = m.speakers.length ? m.speakers.map(s => s.sid) : [null];
+
+  m.gaps = [];
+  let prev = 0;
+  for (const w of words) { if (w.start - prev >= GAP_S) m.gaps.push({ start: prev, end: w.start }); prev = Math.max(prev, w.end); }
+  if (m.duration - prev >= GAP_S) m.gaps.push({ start: prev, end: m.duration });
+
+  m.normWords = words.map(w => norm(w.word));
+  return m;
+}
+
+/* ---------- render ---------- */
+function renderAll() {
+  document.title = `${R.run.id} · Visor de transcripción`;
+  $('#runInfo').textContent = [
+    R.run.id, R.meta.asr || R.run.tag, fmt(R.duration), num(R.words.length) + ' palabras',
+    R.hasSpk ? R.speakers.length + ' hablantes' : 'sin diarización',
+  ].join(' · ');
+  $('.side').classList.toggle('no-spk', !R.hasSpk);
+  $('#flagChk').closest('label').hidden = !R.hasSpk;
+  renderTranscript();
+  renderLanes();
+  renderSpeakers();
+  fillLogFilters();
+  applyLogFilter();
+  renderSummary();
+  applySolo();
+  runSearch();
+  setFollow(true);
+  requestAnimationFrame(drawTimeline);
+}
+
+function renderTranscript() {
+  const box = $('#transcript');
+  box.textContent = '';
+  const frag = document.createDocumentFragment();
+  R.wordEls = new Array(R.words.length);
+  R.uttEls = [];
+  let gi = 0;
+  const gapEl = g => {
+    const d = document.createElement('div');
+    d.className = 'gapdiv';
+    d.innerHTML = `<span><button class="link mono" data-t="${g.start}">${fmt(g.start)}</button> · ${dur(g.end - g.start)} sin palabras</span>`;
+    return d;
+  };
+  for (const u of R.utts) {
+    while (gi < R.gaps.length && R.gaps[gi].start < u.start) frag.append(gapEl(R.gaps[gi++]));
+    const el = document.createElement('article');
+    el.className = 'utt';
+    el.style.setProperty('--c', colorOf(u.sid));
+    const head = document.createElement('header');
+    if (R.hasSpk) {
+      const b = document.createElement('button');
+      b.className = 'spk'; b.dataset.sid = u.sid ?? ''; b.textContent = nameOf(u.sid) || '—';
+      b.title = 'Renombrar hablante';
+      head.append(b);
+    }
+    const ts = document.createElement('button');
+    ts.className = 'ts'; ts.dataset.t = u.start; ts.textContent = fmt(u.start);
+    head.append(ts);
+    const p = document.createElement('p');
+    for (let i = u.i0; i < u.i1; i++) {
+      const w = R.words[i], s = document.createElement('span');
+      s.className = DOUBTFUL.has(w.how) ? 'w dq' : 'w';
+      if (DOUBTFUL.has(w.how)) s.title = `${HOW[w.how]}: ${HOW_HELP[w.how]}`;
+      s.dataset.i = i;
+      s.textContent = w.word;
+      R.wordEls[i] = s;
+      p.append(s, ' ');
+    }
+    el.append(head, p);
+    frag.append(el);
+    R.uttEls.push(el);
+  }
+  while (gi < R.gaps.length) frag.append(gapEl(R.gaps[gi++]));
+  box.append(frag);
+  box.scrollTop = 0;
+}
+
+function renderLanes() {
+  $('#laneLabels').innerHTML = R.lanes.map(sid =>
+    `<div title="${esc(sid == null ? 'Voz transcrita' : nameOf(sid))}"><i style="background:${colorOf(sid)}"></i><span>${esc(sid == null ? 'Voz transcrita' : nameOf(sid))}</span></div>`).join('');
+}
+
+function drawTimeline() {
+  if (!R) return;
+  const box = $('#lanes'), cv = $('#tl');
+  const W = box.clientWidth;
+  if (!W) return;
+  const L = R.lanes.length, H = TOP + L * LANE, dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); cv.style.height = H + 'px';
+  const c = cv.getContext('2d');
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, W, H);
+  const css = getComputedStyle(document.documentElement), v = k => css.getPropertyValue(k).trim();
+  const D = R.duration || 1, X = t => t / D * W;
+  c.fillStyle = v('--track');
+  for (let k = 0; k < L; k++) c.fillRect(0, TOP + k * LANE + 2, W, LANE - 4);
+  c.fillStyle = v('--gap-fill');
+  for (const g of R.gaps) c.fillRect(X(g.start), TOP, Math.max(1, X(g.end) - X(g.start)), L * LANE);
+  const laneOf = new Map(R.lanes.map((sid, k) => [sid, k]));
+  for (const t of R.turns) {
+    const k = laneOf.get(t.sid) ?? 0;
+    c.globalAlpha = solo != null && t.sid !== solo ? 0.25 : 1;
+    c.fillStyle = colorOf(t.sid);
+    c.fillRect(X(t.start), TOP + k * LANE + 2, Math.max(1, X(t.end) - X(t.start)), LANE - 4);
+  }
+  c.globalAlpha = 1;
+  if (hits.length) {
+    c.fillStyle = v('--hit-mark');
+    for (const i of hits) c.fillRect(X(R.words[i].start) - 1, 0, 2, TOP - 1);
+  }
+}
+
+function renderSpeakers() {
+  const el = $('#tab-spk');
+  if (!R.hasSpk) {
+    el.innerHTML = `<p class="callout">Esta corrida aún no tiene diarización, así que no hay hablantes. Cuando <code>run.sh</code> termine la unión, vuelve a abrir la carpeta <code>data</code>.</p>`;
+    return;
+  }
+  const total = R.duration || 1;
+  el.innerHTML = `<p class="hint">Escribe el nombre o rol de cada hablante (juez, fiscal…). Se guarda en este navegador y se usa al exportar. Usa «Escuchar» para reconocer la voz.</p>
+  <ul class="spk-list">${R.speakers.map(s => `
+    <li style="--c:${s.color}">
+      <div class="row">
+        <input type="text" data-sid="${esc(s.sid)}" value="${esc(names[s.sid] || '')}" placeholder="${esc(s.label)}" aria-label="Nombre para ${esc(s.label)}">
+        ${s.sample != null ? `<button class="btn sm" data-t="${s.sample}" title="Reproducir su primera intervención">▶ Escuchar</button>` : ''}
+        <button class="btn sm solo${solo === s.sid ? ' on' : ''}" data-sid="${esc(s.sid)}" aria-pressed="${solo === s.sid}" title="Mostrar solo sus intervenciones">Solo</button>
+      </div>
+      <div class="stats">${esc(s.sid)} · ${dur(s.talk)} de voz (${Math.round(100 * s.talk / total)} %) · ${num(s.count)} intervenciones${
+        s.identified ? ` · <span class="badge">voz registrada${s.identified.name ? ': ' + esc(s.identified.name) : ''}</span>` : ''}</div>
+    </li>`).join('')}</ul>`;
+}
+
+function refreshNames() {
+  $$('#transcript .spk').forEach(b => { b.textContent = nameOf(b.dataset.sid) || '—'; });
+  renderLanes();
+  updateNowSpk();
+  fillLogFilters();
+  renderRows();
+  applySolo();
+}
+
+function setSolo(sid) { solo = solo === sid ? null : sid; applySolo(); renderSpeakers(); drawTimeline(); }
+function applySolo() {
+  R.uttEls.forEach((el, k) => { el.hidden = solo != null && R.utts[k].sid !== solo; });
+  $$('#transcript .gapdiv').forEach(d => { d.hidden = solo != null; });
+  const chip = $('#soloChip');
+  chip.hidden = solo == null;
+  if (solo != null) chip.innerHTML = `Solo <b>${esc(nameOf(solo))}</b> <button class="link" data-act="unsolo">Mostrar todos</button>`;
+}
+
+/* registro de palabras (lista virtual: solo se dibujan las filas visibles) */
+function fillLogFilters() {
+  const sel = $('#logSpk'), v = sel.value;
+  sel.innerHTML = '<option value="">Todos los hablantes</option>' +
+    R.speakers.map(s => `<option value="${esc(s.sid)}">${esc(nameOf(s.sid))}</option>`).join('');
+  sel.value = R.spk[v] ? v : '';
+}
+function applyLogFilter() {
+  const q = norm($('#logQ').value), sid = $('#logSpk').value, how = $('#logHow').value;
+  const rows = [];
+  for (let i = 0; i < R.words.length; i++) {
+    const w = R.words[i];
+    if (q && !R.normWords[i].includes(q)) continue;
+    if (sid && w.speaker !== sid) continue;
+    if (how === 'dq' ? !DOUBTFUL.has(w.how) : how && w.how !== how) continue;
+    rows.push(i);
+  }
+  R.rows = rows;
+  R.rowPos = new Int32Array(R.words.length).fill(-1);
+  rows.forEach((i, k) => { R.rowPos[i] = k; });
+  $('#vspacer').style.height = rows.length * ROW + 'px';
+  $('#logCount').textContent = rows.length === R.words.length ? `${num(rows.length)} palabras` : `${num(rows.length)} de ${num(R.words.length)} palabras`;
+  renderRows();
+}
+function renderRows(scrollTo = null) {
+  if (!R?.rows) return;
+  const box = $('#vlist');
+  if (scrollTo != null && R.rowPos[scrollTo] >= 0) {
+    const top = R.rowPos[scrollTo] * ROW;
+    if (top < box.scrollTop + ROW || top > box.scrollTop + box.clientHeight - 2 * ROW) box.scrollTop = top - box.clientHeight / 3;
+  }
+  const first = Math.max(0, Math.floor(box.scrollTop / ROW) - 10);
+  const last = Math.min(R.rows.length, first + Math.ceil(box.clientHeight / ROW) + 20);
+  let h = '';
+  for (let k = first; k < last; k++) {
+    const i = R.rows[k], w = R.words[i];
+    h += `<div class="r${i === curWord ? ' cur' : ''}${DOUBTFUL.has(w.how) ? ' dq' : ''}" style="top:${k * ROW}px" data-i="${i}">`
+      + `<span class="n">${i + 1}</span><span class="t">${fmt(w.start, true)}</span><span class="wd">${esc(w.word)}</span>`
+      + (R.hasSpk ? `<span class="sp"><i style="background:${colorOf(w.speaker)}"></i><b>${esc(nameOf(w.speaker))}</b></span>`
+        + `<span class="how" title="${esc(HOW_HELP[w.how] || '')}">${HOW[w.how] || '—'}</span>` : '')
+      + '</div>';
+  }
+  $('#vspacer').innerHTML = h;
+}
+const logVisible = () => !$('#tab-log').hidden;
+
+function renderSummary() {
+  const m = R, qa = m.qa;
+  let h = `<dl class="kv">
+    <dt>Audiencia</dt><dd>${esc(m.run.id)}</dd>
+    <dt>Audio</dt><dd>${m.run.audio ? esc(m.run.audio.webkitRelativePath || m.run.audio.name) : '<span class="warn">no encontrado</span>'}</dd>
+    <dt>Duración</dt><dd>${fmt(m.duration)}</dd>
+    <dt>Modelo ASR</dt><dd>${esc(m.meta.asr || m.run.tag)}</dd>
+    <dt>Diarización</dt><dd>${m.meta.diar ? esc(m.meta.diar) : '<span class="warn">pendiente</span>'}</dd>
+    <dt>Palabras</dt><dd>${num(m.words.length)}</dd>
+    <dt>${m.hasSpk ? 'Intervenciones' : 'Párrafos'}</dt><dd>${num(m.utts.length)}</dd>
+  </dl>`;
+  if (!m.hasSpk) {
+    h += `<p class="callout">Falta la unión con hablantes. Cuando <code>run.sh</code> termine aparecerá <code>output/${esc(m.run.id)}/${esc(m.run.tag)}/transcript.json</code>; vuelve a abrir la carpeta para verla.</p>`;
+  }
+  if (qa) {
+    const parts = [['solape', qa.por_solape_pct], ['cercano', qa.por_cercania_pct], ['vecino', qa.por_vecino_pct], ['suavizado', qa.suavizadas_pct]];
+    h += `<h3>Cómo se asignó el hablante de cada palabra</h3>
+      <div class="stack">${parts.map(([k, p]) => `<span class="q-${k}" style="width:${+p || 0}%"></span>`).join('')}</div>
+      <ul class="legend">${parts.map(([k, p]) => `<li><i class="q-${k}"></i><span><b>${HOW[k]} ${String(p).replace('.', ',')} %</b> <span class="muted">— ${HOW_HELP[k]}</span></span></li>`).join('')}</ul>`;
+    if (qa.por_vecino_pct > 5) {
+      h += `<p class="callout warn">Más del 5 % de las palabras no tiene voz detectada cerca: revisa posibles alucinaciones del ASR en silencios o voz que la diarización no captó.</p>`;
+    }
+  }
+  h += `<h3>Tramos sin palabras (≥ ${GAP_S} s)</h3>`;
+  h += m.gaps.length
+    ? `<ul class="gaplist">${m.gaps.map(g => `<li><button class="link mono" data-t="${g.start}">${fmt(g.start)} – ${fmt(g.end)}</button> <span class="muted">${dur(g.end - g.start)}</span></li>`).join('')}</ul>
+       <p class="small muted">Escúchalos: si hay voz, el ASR la omitió.</p>`
+    : '<p class="small muted">Ninguno.</p>';
+  h += `<h3>Exportar</h3>
+    <div class="row-btns"><button class="btn sm" data-act="txt">Transcripción (TXT)</button><button class="btn sm" data-act="csv">Registro de palabras (CSV)</button></div>
+    <p class="small muted">Usan los nombres que escribiste en Hablantes.</p>`;
+  $('#tab-sum').innerHTML = h;
+}
+
+function exportTxt() {
+  const lines = R.utts.map(u => `[${hms(u.start)}] ${R.hasSpk ? (nameOf(u.sid) || 'DESCONOCIDO') + ': ' : ''}${R.words.slice(u.i0, u.i1).map(w => w.word).join(' ').trim()}`);
+  download(`${R.run.id}_${R.run.tag}.txt`, lines.join('\n') + '\n', 'text/plain;charset=utf-8');
+}
+function exportCsv(rows) {
+  const q = v => { v = String(v ?? ''); return /[",;\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+  const head = ['n', 'inicio_s', 'fin_s', 'palabra'].concat(R.hasSpk ? ['hablante_id', 'hablante', 'asignacion'] : []);
+  const lines = [head.join(',')];
+  for (const i of rows) {
+    const w = R.words[i], f = [i + 1, w.start.toFixed(2), w.end.toFixed(2), w.word];
+    if (R.hasSpk) f.push(w.speaker ?? '', nameOf(w.speaker), w.how ?? '');
+    lines.push(f.map(q).join(','));
+  }
+  download(`${R.run.id}_${R.run.tag}_palabras.csv`, '﻿' + lines.join('\r\n') + '\r\n', 'text/csv;charset=utf-8');
+}
+
+/* ---------- audio y seguimiento ---------- */
+function setupAudio() {
+  if (audioUrl) URL.revokeObjectURL(audioUrl);
+  audioUrl = null;
+  R.audioOk = !!R.run.audio;
+  audio.hidden = !R.audioOk;
+  $('#noAudio').hidden = R.audioOk;
+  if (R.audioOk) {
+    audioUrl = URL.createObjectURL(R.run.audio);
+    audio.src = audioUrl;
+    audio.defaultPlaybackRate = audio.playbackRate = +$('#speed').value;
+  } else {
+    audio.removeAttribute('src');
+    audio.load();
+  }
+}
+
+function seek(t, play) {
+  if (!R) return;
+  t = Math.max(0, Math.min(t, R.duration || t));
+  setFollow(true, false);
+  if (R.audioOk) {
+    audio.currentTime = t;
+    if (play) audio.play().catch(() => {});
+  } else vt = t;
+  tick();
+}
+
+function togglePlay() { if (R?.audioOk) audio.paused ? audio.play().catch(() => {}) : audio.pause(); }
+
+function setFollow(v, sync = true) {
+  follow = v;
+  const b = $('#followBtn');
+  b.setAttribute('aria-pressed', v);
+  if (v && sync) { followIdx = -2; tick(); }
+}
+
+function keepVisible(el) {
+  const pane = $('#transcript');
+  if (!el || !el.offsetParent) return;
+  const pr = pane.getBoundingClientRect(), er = el.getBoundingClientRect();
+  if (er.top < pr.top + pr.height * 0.12 || er.bottom > pr.bottom - pr.height * 0.3) {
+    pane.scrollTo({ top: pane.scrollTop + er.top - pr.top - pr.height * 0.33, behavior: 'smooth' });
+  }
+}
+
+function updateNowSpk() {
+  const el = $('#nowSpk'), u = R?.utts[curUtt];
+  if (!R?.hasSpk || !u || now() > u.end + 1) { el.innerHTML = ''; return; }
+  el.innerHTML = `<i style="background:${colorOf(u.sid)}"></i>${esc(nameOf(u.sid))}`;
+}
+
+function tick() {
+  cancelAnimationFrame(raf);
+  if (!R) return;
+  const t = now();
+  $('#nowTime').textContent = `${fmt(t)} / ${fmt(R.duration)}`;
+  $('#playhead').style.left = (100 * Math.min(1, t / (R.duration || 1))) + '%';
+  const i = lastLE(R.words, t);
+  const cw = i >= 0 && t <= R.words[i].end + 0.3 ? i : -1;
+  if (cw !== curWord) {
+    R.wordEls[curWord]?.classList.remove('cur');
+    curWord = cw;
+    if (cw >= 0) R.wordEls[cw].classList.add('cur');
+    if (logVisible()) renderRows(follow && cw >= 0 ? cw : null);
+  }
+  const ui = lastLE(R.utts, t);
+  if (ui !== curUtt) {
+    R.uttEls[curUtt]?.classList.remove('active');
+    curUtt = ui;
+    R.uttEls[ui]?.classList.add('active');
+  }
+  updateNowSpk();
+  if (follow && i !== followIdx) {
+    followIdx = i;
+    keepVisible(i >= 0 ? R.wordEls[i] : R.uttEls[0]);
+  }
+  if (R.audioOk && !audio.paused) raf = requestAnimationFrame(tick);
+}
+
+/* ---------- búsqueda ---------- */
+function runSearch() {
+  for (const i of marked) R.wordEls[i]?.classList.remove('hit', 'hit-cur');
+  marked = []; hits = []; hitPos = -1;
+  searchedQ = $('#q').value;
+  const toks = searchedQ.split(/\s+/).map(norm).filter(Boolean);
+  hitLen = toks.length;
+  const nw = R.normWords, n = toks.length;
+  if (n) {
+    outer: for (let i = 0; i + n <= nw.length; i++) {
+      for (let k = 0; k < n; k++) {
+        const w = nw[i + k], t = toks[k];
+        const ok = n === 1 ? w.includes(t) : k === 0 ? w.endsWith(t) : k === n - 1 ? w.startsWith(t) : w === t;
+        if (!ok) continue outer;
+      }
+      hits.push(i);
+    }
+  }
+  for (const i of hits) for (let k = 0; k < n; k++) { R.wordEls[i + k].classList.add('hit'); marked.push(i + k); }
+  showHitCount();
+  drawTimeline();
+}
+function showHitCount() {
+  const q = $('#q').value.trim();
+  $('#qCount').textContent = !q ? '' : !hits.length ? 'sin resultados' : hitPos < 0 ? `${num(hits.length)}` : `${hitPos + 1}/${num(hits.length)}`;
+}
+function gotoHit(dir) {
+  if (!hits.length) return;
+  if (hitPos >= 0) for (let k = 0; k < hitLen; k++) R.wordEls[hits[hitPos] + k].classList.remove('hit-cur');
+  hitPos = hitPos < 0 ? (dir > 0 ? 0 : hits.length - 1) : (hitPos + dir + hits.length) % hits.length;
+  for (let k = 0; k < hitLen; k++) R.wordEls[hits[hitPos] + k].classList.add('hit-cur');
+  setFollow(false);
+  const el = R.wordEls[hits[hitPos]];
+  if (el.offsetParent) {
+    const pane = $('#transcript'), pr = pane.getBoundingClientRect(), er = el.getBoundingClientRect();
+    pane.scrollTo({ top: pane.scrollTop + er.top - pr.top - pr.height * 0.35, behavior: 'smooth' });
+  }
+  showHitCount();
+}
+
+/* ---------- pestañas ---------- */
+function openTab(name) {
+  if (!['spk', 'log', 'sum'].includes(name)) name = 'spk';
+  $$('.tabs button').forEach(b => { const on = b.dataset.tab === name; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
+  $$('.side .tab').forEach(t => { t.hidden = t.id !== 'tab-' + name; });
+  store.set('tab', name);
+  if (name === 'log' && R) renderRows(curWord >= 0 ? curWord : null);
+}
+
+/* ---------- eventos ---------- */
+$('.tabs').addEventListener('click', e => { const b = e.target.closest('button[data-tab]'); if (b) openTab(b.dataset.tab); });
+
+$('#transcript').addEventListener('click', e => {
+  const w = e.target.closest('.w');
+  if (w) { seek(R.words[+w.dataset.i].start - 0.05, true); return; }
+  const t = e.target.closest('[data-t]');
+  if (t) { seek(+t.dataset.t, true); return; }
+  const s = e.target.closest('.spk');
+  if (s) {
+    openTab('spk');
+    const inp = $$('#tab-spk input[data-sid]').find(x => x.dataset.sid === s.dataset.sid);
+    if (inp) { inp.focus(); inp.select(); }
+  }
+});
+for (const el of [$('#transcript'), $('#vlist')]) {
+  el.addEventListener('wheel', () => setFollow(false), { passive: true });
+  el.addEventListener('touchmove', () => setFollow(false), { passive: true });
+}
+$('#followBtn').addEventListener('click', () => setFollow(!follow));
+$('#flagChk').addEventListener('change', e => $('#transcript').classList.toggle('flag', e.target.checked));
+$('#soloChip').addEventListener('click', e => { if (e.target.closest('[data-act=unsolo]')) setSolo(solo); });
+
+$('#tab-spk').addEventListener('input', e => {
+  const inp = e.target.closest('input[data-sid]');
+  if (!inp) return;
+  const v = inp.value.trim();
+  if (v) names[inp.dataset.sid] = v; else delete names[inp.dataset.sid];
+  store.set('names:' + R.run.id, names);
+  refreshNames();
+});
+$('#tab-spk').addEventListener('click', e => {
+  const b = e.target.closest('button.solo');
+  if (b) { setSolo(b.dataset.sid); return; }
+  const t = e.target.closest('[data-t]');
+  if (t) seek(+t.dataset.t, true);
+});
+
+$('#tab-sum').addEventListener('click', e => {
+  const t = e.target.closest('[data-t]');
+  if (t) { seek(+t.dataset.t, true); return; }
+  const a = e.target.closest('[data-act]');
+  if (a?.dataset.act === 'txt') exportTxt();
+  if (a?.dataset.act === 'csv') exportCsv(R.words.map((_, i) => i));
+});
+
+$('#logQ').addEventListener('input', debounce(applyLogFilter, 150));
+$('#logSpk').addEventListener('change', applyLogFilter);
+$('#logHow').addEventListener('change', applyLogFilter);
+$('#vlist').addEventListener('scroll', () => { if (!rowsRaf) rowsRaf = requestAnimationFrame(() => { rowsRaf = 0; renderRows(); }); });
+$('#vlist').addEventListener('click', e => { const r = e.target.closest('.r[data-i]'); if (r) seek(R.words[+r.dataset.i].start - 0.05, true); });
+$('#csvBtn').addEventListener('click', () => exportCsv(R.rows));
+
+$('#q').addEventListener('input', debounce(runSearch, 150));
+$('#q').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); if (e.target.value !== searchedQ) runSearch(); gotoHit(e.shiftKey ? -1 : 1); }
+  if (e.key === 'Escape') { e.target.value = ''; runSearch(); e.target.blur(); }
+});
+$('#qNext').addEventListener('click', () => gotoHit(1));
+$('#qPrev').addEventListener('click', () => gotoHit(-1));
+
+$('#speed').value = String(store.get('speed', 1));
+$('#speed').addEventListener('change', e => {
+  audio.defaultPlaybackRate = audio.playbackRate = +e.target.value;
+  store.set('speed', +e.target.value);
+});
+
+for (const ev of ['play', 'pause', 'seeked', 'timeupdate']) audio.addEventListener(ev, tick);
+audio.addEventListener('loadedmetadata', () => {
+  if (R && !R.duration && isFinite(audio.duration)) { R.duration = audio.duration; drawTimeline(); }
+});
+audio.addEventListener('error', () => {
+  if (R?.audioOk && audio.getAttribute('src')) notice(`El navegador no pudo reproducir ${R.run.audio.name}.`);
+});
+
+/* línea de tiempo: pasar el ratón muestra hora y hablante; clic salta ahí */
+const lanes = $('#lanes'), tip = $('#tip');
+function timeAt(e) { const r = lanes.getBoundingClientRect(); const x = Math.max(0, Math.min(r.width, e.clientX - r.left)); return { x, w: r.width, t: x / r.width * (R.duration || 0) }; }
+lanes.addEventListener('mousemove', e => {
+  if (!R) return;
+  const { x, w, t } = timeAt(e);
+  const turn = R.turns.find(u => u.start <= t && t <= u.end);
+  tip.textContent = fmt(t) + (R.hasSpk ? ' · ' + (turn ? nameOf(turn.sid) : 'sin voz') : '');
+  tip.style.left = Math.max(40, Math.min(w - 40, x)) + 'px';
+  tip.hidden = false;
+});
+lanes.addEventListener('mouseleave', () => { tip.hidden = true; });
+lanes.addEventListener('click', e => { if (R) seek(timeAt(e).t, true); });
+
+new ResizeObserver(() => drawTimeline()).observe(lanes);
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', drawTimeline);
+
+document.addEventListener('keydown', e => {
+  if (!R || e.ctrlKey || e.metaKey || e.altKey) return;
+  const tag = e.target.tagName;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
+  if (e.key === '/') { e.preventDefault(); $('#q').focus(); return; }
+  if (tag === 'AUDIO') return;   // el reproductor nativo maneja sus teclas
+  if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+  else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    seek(now() + (e.shiftKey ? 15 : 5) * (e.key === 'ArrowLeft' ? -1 : 1), false);
+  }
+});
+document.addEventListener('keyup', e => { if (e.key === ' ' && e.target.tagName === 'BUTTON') e.preventDefault(); });
+
+openTab(store.get('tab', 'spk'));
+</script>
+</body>
+</html>

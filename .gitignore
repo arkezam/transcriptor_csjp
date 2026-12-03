@@ -1,0 +1,8 @@
+.env
+data/input/*
+data/work/*
+data/output/*
+models/*
+voices/*
+!**/.gitkeep
+.env.example

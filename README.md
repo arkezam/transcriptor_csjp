@@ -1,0 +1,215 @@
+# MVP: transcripción + hablantes + unión
+
+```
+data/input/audiencia.mp3
+   │ prep   (ffmpeg → WAV 16 kHz mono)
+   ├─► asr    Canary-1B-v2, FastConformer-es (NeMo 3.0) o Whisper large-v3 (faster-whisper)
+   │                                              → work/<id>/asr_<modelo>.json  palabras con tiempo
+   ├─► diar   pyannote Community-1 (4.0.7)        → work/<id>/diar.json          tramos por hablante
+   └─► merge  unión por tiempos                   → output/<id>/<modelo>/transcript.{json,txt}
+```
+
+Cada paso es un contenedor que arranca, procesa y termina (`docker compose run --rm`), así que
+nunca hay dos modelos cargados a la vez. ASR y diarización van en imágenes separadas porque sus
+dependencias chocan (NeMo 3.0 fija `lightning<=2.4.0`; pyannote 4 pide `>=2.4`). Whisper usa una
+tercera imagen (`whisper/`, faster-whisper): `run.sh` la elige cuando `ASR_MODEL` contiene «whisper».
+
+Funciona **solo con CPU** (modo por defecto) o con **GPU NVIDIA** (sección 8). Los modelos y sus
+resultados son los mismos en ambos modos; solo cambia el tiempo de proceso. Por eso la evaluación
+de calidad (cpWER, umbral de voces) puede hacerse en CPU antes de comprar la tarjeta.
+
+## 1. Requisitos
+
+- Linux (o Windows con WSL2 + Docker Desktop), Docker Engine + Docker Compose v2.
+- 16 GB de RAM. Los contenedores se limitan a 12 GB (`MEM_LIMIT`) para no colgar el equipo.
+- ~15 GB libres de disco (imágenes + modelos).
+
+## 2. Acceso a pyannote (una sola vez)
+
+1. Crear cuenta en huggingface.co.
+2. Aceptar las condiciones en https://huggingface.co/pyannote/speaker-diarization-community-1
+3. Crear un token de **lectura** en https://huggingface.co/settings/tokens
+
+Canary y Parakeet no requieren token.
+
+## 3. Configurar y construir
+
+```bash
+cp .env.example .env        # pegar HF_TOKEN; revisar CPU_THREADS (núcleos físicos)
+docker compose build        # 10-20 min la primera vez
+```
+
+## 4. Procesar una audiencia
+
+```bash
+cp /ruta/audiencia_0457.mp3 data/input/
+./run.sh audiencia_0457.mp3 --min-speakers 3 --max-speakers 9
+```
+
+- Los argumentos después del archivo van a la diarización: `--min-speakers`, `--max-speakers`,
+  `--num-speakers`. Preferir min/max: si lo que pyannote detecta no coincide con el número
+  pedido, re-agrupa con K-Means forzando ese número; si alguien de la lista no habla, parte la
+  voz de otro en dos. Usa como `--min` solo a quienes seguro hablan.
+- La primera corrida descarga los modelos a `./models` (varios GB).
+- Los pasos ya hechos se saltan. `FORCE=diar ./run.sh ...` rehace solo la diarización;
+  `FORCE=all` rehace todo. La unión se rehace siempre.
+- Cada paso imprime su tiempo y su RTF (tiempo de proceso / duración del audio). En CPU, el ASR
+  transcribe en partes de N min cortadas en silencios (`ASR_SPLIT_MIN`, 3 en `.env.example`) para
+  no pasar de la RAM.
+
+### Comparar modelos sobre la misma audiencia
+
+La diarización no depende del ASR, así que se calcula una vez y se reutiliza:
+```bash
+./run.sh audiencia_0457.mp3 --max-speakers 9                                          # Canary (por defecto)
+ASR_MODEL=nvidia/stt_es_fastconformer_hybrid_large_pc ./run.sh audiencia_0457.mp3     # reutiliza diar.json
+# → data/output/audiencia_0457/canary-1b-v2/  y  data/output/audiencia_0457/stt_es_fastconformer_hybrid_large_pc/
+```
+En el visor se elige la corrida en el selector de arriba.
+
+Medido en CPU (i7-8700, 6 hilos, `ASR_SPLIT_MIN=3`) con una audiencia de 38 min con participantes
+por videollamada; «difiere» es la diferencia de palabras respecto de Canary, no un WER contra una
+transcripción humana:
+
+| Modelo | RAM pico | Carga | Transcribe | Inglés | Difiere de Canary | Tramos omitidos |
+|---|---|---|---|---|---|---|
+| `nvidia/canary-1b-v2` | 9,8 GiB (1) | 6 min | 33 min (RTF 0,88) | 0 % | — | 0 |
+| `Systran/faster-whisper-large-v3` | 5,7 GiB | 31 s | 15,5 min (RTF 0,41) | 0 % | 10 % | 0 |
+| `nvidia/stt_es_fastconformer_hybrid_large_pc` | 2,5 GiB | 25 s | 3,3 min (RTF 0,09) | 0,1 % | 26 % | 0 |
+| `nvidia/parakeet-tdt-0.6b-v3` | 5,5 GiB | 2 min | 4,4 min (RTF 0,11) | 14-18 % | 39 % | 9 |
+
+(1) Medido con `bench.sh` en otra audiencia de 20 min. «Tramos omitidos»: silencios de 15 s o más
+en el texto donde otro modelo transcribió 20 palabras o más. La diarización tarda aparte unos 40 min
+(RTF 1,04) y es común a todos.
+
+Whisper corre con faster-whisper en int8, `beam 1` y en modo por lotes (cada tramo de voz por
+separado). En la prueba, `beam 5` se saltó 29 s de habla de videollamada y el modo secuencial se
+saltó 4 tramos de 20-36 s; con la configuración por defecto no se saltó ninguno.
+
+Parakeet v3 no tiene selector de idioma: con voz de banda estrecha (teléfono, videollamada) traduce
+tramos enteros al inglés. Se probaron partes de 1 y 3 min, atención local y anteponer voz en
+español a cada parte; ninguna lo evita. FastConformer-es es de la misma familia que Parakeet pero
+entrenado solo en español, así que no puede pasarse a otro idioma: es la opción para un servidor
+de 16 GB sin GPU cuando el tiempo importa más que la exactitud; Canary también cabe con
+`MEM_LIMIT=12g`, pero tarda unas 10 veces más. Whisper large-v3 queda en medio: la mitad del
+tiempo de Canary y el texto más parecido al suyo.
+
+### Medir tiempos (`bench.sh`)
+
+```bash
+./bench.sh audiencia_0457.mp3 --min-speakers 3 --max-speakers 9                 # los tres modelos
+MODELOS="nvidia/canary-1b-v2" ./bench.sh audiencia_0457.mp3 --max-speakers 9     # solo uno
+```
+Rehace el ASR de cada modelo y anota carga, transcripción, RTF, RAM pico y palabras; la
+diarización se hace una vez (su tiempo sale de `diar.json`). Imprime una tabla y agrega una fila
+por modelo a `data/output/tiempos.csv` (Excel, separador `;`). Registros en `data/output/<id>/logs/`.
+Para que los tiempos sean comparables, no usar el equipo para otra cosa mientras mide.
+
+Pasos sueltos (útil para depurar):
+```bash
+docker compose run --rm asr  python asr.py --audio /data/work/X/audio.wav --out /data/work/X/asr_prueba.json
+docker compose run --rm diar python diarize.py --audio /data/work/X/audio.wav --out /data/work/X/diar.json --max-speakers 9
+docker compose run --rm merge python merge.py --asr /data/work/X/asr_prueba.json --diar /data/work/X/diar.json --out-dir /data/output/X/prueba
+```
+
+## 5. Salidas
+
+`transcript.txt`
+```
+[00:00:03] RELATOR: Buenos días, se está grabando la audiencia...
+[00:01:14] HABLANTE_02: Señor presidente, en representación de...
+```
+
+`transcript.json` (entrada para el paso de roles con LLM):
+- `utterances`: `start`, `end`, `speaker_id` (SPEAKER_XX), `speaker` (nombre registrado o HABLANTE_N), `text`.
+- `speakers`: tiempo de habla, intervenciones e identificación por voz.
+- `words`: cada palabra con su hablante y **cómo** se asignó (`solape`, `cercano`, `vecino`, `suavizado`).
+- `qa`: porcentajes por método. Si `por_vecino_pct` > 5 %, hay palabras sin voz detectada cerca:
+  revisar alucinaciones del ASR en silencios o voz que la diarización no captó.
+
+### Visor (`visor.html`)
+
+Abrir `visor.html` con doble clic (Chrome, Edge o Firefox) → **Abrir carpeta data** → elegir `data/`.
+No necesita servidor ni internet: los archivos se leen en el navegador y no salen del equipo.
+- Audio sincronizado: la palabra que suena se resalta y el texto se desplaza solo; clic en una
+  palabra, una hora o la línea de tiempo salta a ese punto. Atajos: espacio, ← →, `/` para buscar.
+- Línea de tiempo con un carril por hablante y los tramos sin palabras (≥ 10 s) sombreados.
+- **Hablantes**: renombrar (juez, fiscal…), «Escuchar» su primera intervención, «Solo» para filtrar.
+- **Registro de palabras**: cada palabra con hora, hablante y cómo se asignó; filtros y CSV.
+- **Resumen**: QA de la unión, tramos sin palabras y exportar TXT con los nombres puestos.
+- Si aún no hay diarización, muestra la transcripción de `work/<id>/asr_<modelo>.json` sin hablantes.
+
+Regla de unión: cada palabra va al hablante con el que más se solapa en la diarización
+**exclusiva** (pyannote la entrega sin solapes justamente para esto). Las islas cortas solo se
+corrigen si no tienen evidencia de diarización, para no borrar un "Sí." o "Conforme." real.
+
+## 6. Registrar voces (jueces y relator)
+
+La identificación por huella integrada de pyannoteAI es exclusiva de su modelo pago (Precision-2).
+Aquí se implementa con los embeddings que Community-1 entrega por hablante.
+
+Opción A, desde una audiencia ya procesada (la más práctica):
+```bash
+# en transcript.txt ves que HABLANTE_01 era el relator; su SPEAKER_XX está en transcript.json → speakers
+docker compose run --rm diar python enroll.py from-diar --name relator --diar /data/work/aud01/diar.npz --speaker SPEAKER_00
+```
+
+Opción B, desde muestras limpias (30-90 s de una sola voz, cualquier formato):
+```bash
+mkdir -p voices/samples && cp relator_1.wav voices/samples/
+docker compose run --rm diar python enroll.py audio --name relator --file /voices/samples/relator_1.wav
+```
+
+Repetir con 2-3 audiencias o muestras por persona: se promedian y la huella se vuelve más estable.
+Las huellas quedan en `voices/voiceprints.json` (dato biométrico: restringir acceso) y
+`diarize.py` las usa automáticamente.
+
+Calibración del umbral (`VOICE_THRESHOLD`, por defecto 0.5): en cada `diar.json`, el campo
+`similarity` muestra la similitud de cada hablante con cada voz registrada. Con 5-10 audiencias
+revisadas, pon el umbral entre el valor más bajo de aciertos y el más alto de no-aciertos.
+
+## 7. Modo sin internet
+
+Después de la primera corrida, en `.env`: `HF_HUB_OFFLINE=1`. Los contenedores usan solo
+`./models` y no envían nada fuera del equipo.
+
+## 8. Pasar a GPU (cuando llegue la tarjeta)
+
+Requisitos: GPU NVIDIA Turing o posterior, driver **>= 580**, NVIDIA Container Toolkit
+(https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html):
+```bash
+sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
+sudo docker run --rm --runtime=nvidia --gpus all ubuntu nvidia-smi    # la GPU se ve desde Docker
+```
+En `.env`:
+```
+COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
+TORCH_INDEX_URL=https://pypi.org/simple
+ASR_SPLIT_MIN=0          # o 60 si hay audios de más de 1 h
+```
+Luego `docker compose build asr diar`. Nada más cambia: mismos scripts, mismos resultados.
+Cada paso imprime el pico de memoria GPU (`gpu_peak_gb`), útil para confirmar el tamaño de tarjeta.
+
+## 9. Problemas comunes
+
+| Síntoma | Causa / solución |
+|---|---|
+| Contenedor termina con código 137 | Superó `MEM_LIMIT`. Bajar `ASR_SPLIT_MIN` (p. ej. 5) o usar Parakeet |
+| Windows/WSL2: código 137 aunque el equipo tiene 16 GB | WSL2 usa por defecto la mitad de la RAM. En `%UserProfile%\.wslconfig`: `[wsl2]` `memory=13GB`, luego `wsl --shutdown` |
+| Muy lento en CPU | Confirmar `CPU_THREADS` = núcleos físicos; probar `nvidia/stt_es_fastconformer_hybrid_large_pc`; correr de noche en lote |
+| Parakeet: tramos del texto en inglés | Parakeet v3 ignora `ASR_LANG` y traduce la voz de teléfono/videollamada. Usar Canary o FastConformer-es (sección 4) |
+| `No se pudo cargar pyannote/...` | Falta `HF_TOKEN` o no se aceptaron las condiciones del modelo |
+| GPU: `CUDA driver version is insufficient` | Driver < 580: `TORCH_INDEX_URL=https://download.pytorch.org/whl/cu126` y `docker compose build --no-cache asr diar` |
+| GPU: `no kernel image is available` | GPU anterior a Turing (V100, P100): misma solución cu126 |
+| Archivos de `data/` con dueño root | `run.sh` los devuelve al usuario al final; si corres pasos sueltos: `sudo chown -R $USER data` |
+
+## Estructura
+
+```
+docker-compose.yml  docker-compose.gpu.yml  run.sh  bench.sh  .env.example  visor.html
+asr/    Dockerfile  asr.py                 (modelos NeMo: Canary, FastConformer, Parakeet)
+whisper/ Dockerfile  whisper_asr.py        (Whisper con faster-whisper; misma salida que asr.py)
+diar/   Dockerfile  diarize.py  enroll.py  voices.py
+merge/  Dockerfile  merge.py  prep.sh  test_merge.py   (los tests corren durante el build)
+data/{input,work,output}   models/   voices/
+```

@@ -1,0 +1,17 @@
+# Se suma al docker-compose.yml cuando hay GPU NVIDIA.
+# En .env: COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
+#          TORCH_INDEX_URL=https://pypi.org/simple   (y reconstruir: docker compose build asr diar)
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+
+services:
+  asr:
+    <<: *gpu
+  diar:
+    <<: *gpu

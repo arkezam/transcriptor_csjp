@@ -1,0 +1,76 @@
+# Pipeline por pasos: cada servicio se ejecuta con `docker compose run --rm` (ver run.sh),
+# uno después del otro, así solo un modelo ocupa memoria a la vez.
+# No uses `docker compose up`: arrancaría los pasos en paralelo.
+#
+# Este archivo funciona solo con CPU. Para GPU se suma docker-compose.gpu.yml
+# (en .env: COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml).
+name: transcripcion-mvp
+
+x-torch-args: &torch-args
+  TORCH_VERSION: ${TORCH_VERSION:-2.14.1}
+  TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
+
+services:
+  asr:
+    image: transcripcion/asr:latest
+    build:
+      context: ./asr
+      args:
+        <<: *torch-args
+        NEMO_VERSION: ${NEMO_VERSION:-3.0.0}
+    shm_size: 2gb
+    mem_limit: ${MEM_LIMIT:-12g}   # si se pasa, Docker mata el contenedor en vez de colgar el servidor
+    environment:
+      ASR_MODEL: ${ASR_MODEL:-nvidia/canary-1b-v2}
+      ASR_LANG: ${ASR_LANG:-es}
+      ASR_SPLIT_MIN: ${ASR_SPLIT_MIN:-10}
+      CPU_THREADS: ${CPU_THREADS:-0}
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+    volumes:
+      - ./data:/data
+      - ./models:/models
+
+  # Whisper (faster-whisper / CTranslate2) en imagen propia: no comparte dependencias con NeMo.
+  # run.sh lo usa cuando ASR_MODEL contiene "whisper" (p. ej. Systran/faster-whisper-large-v3).
+  whisper:
+    image: transcripcion/whisper:latest
+    build:
+      context: ./whisper
+      args:
+        FASTER_WHISPER_VERSION: ${FASTER_WHISPER_VERSION:-1.2.1}
+    mem_limit: ${MEM_LIMIT:-12g}
+    environment:
+      ASR_LANG: ${ASR_LANG:-es}
+      CPU_THREADS: ${CPU_THREADS:-0}
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+      WHISPER_COMPUTE: ${WHISPER_COMPUTE:-}
+      WHISPER_BEAM: ${WHISPER_BEAM:-1}
+      WHISPER_BATCH: ${WHISPER_BATCH:-4}
+    volumes:
+      - ./data:/data
+      - ./models:/models
+
+  diar:
+    image: transcripcion/diar:latest
+    build:
+      context: ./diar
+      args:
+        <<: *torch-args
+        PYANNOTE_VERSION: ${PYANNOTE_VERSION:-4.0.7}
+    mem_limit: ${MEM_LIMIT:-12g}
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+      VOICE_THRESHOLD: ${VOICE_THRESHOLD:-0.5}
+      CPU_THREADS: ${CPU_THREADS:-0}
+    volumes:
+      - ./data:/data
+      - ./models:/models
+      - ./voices:/voices
+
+  # También ejecuta prep.sh (conversión a WAV) en run.sh: una sola imagen liviana para ambos pasos.
+  merge:
+    image: transcripcion/merge:latest
+    build: ./merge
+    volumes:
+      - ./data:/data
