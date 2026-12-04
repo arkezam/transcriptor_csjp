@@ -186,14 +186,15 @@ En `.env`, descomentar el bloque **Perfil GPU** de `.env.example`:
 COMPOSE_PATH_SEPARATOR=:
 COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
 TORCH_INDEX_URL=https://pypi.org/simple
-ASR_SPLIT_MIN=30
+ASR_SPLIT_MIN=5
 ```
 `COMPOSE_PATH_SEPARATOR=:` es obligatorio en Windows (allí el separador por defecto es `;` y sin
 esa línea Docker busca un archivo llamado `docker-compose.yml:docker-compose.gpu.yml`).
 Luego `docker compose build asr diar whisper`. Nada más cambia: mismos scripts, mismos resultados.
 Whisper también pasa a GPU (float16): la imagen incluye cuBLAS 12 y cuDNN 9 solo en este modo.
-Cada paso imprime el pico de memoria GPU (`gpu_peak_gb`), útil para confirmar el tamaño de tarjeta
-y para subir `ASR_SPLIT_MIN` a 60 (o 0) si sobra memoria.
+Cada paso imprime el pico de memoria GPU (`gpu_peak_gb`), útil para confirmar el tamaño de tarjeta.
+`ASR_SPLIT_MIN` sigue haciendo falta en GPU: la primera capa del modelo usa memoria proporcional al
+largo de cada parte, y con partes de 30 min puede agotar 16 GB. Partes de 5 min casi no cuestan tiempo.
 
 En Windows con 32 GB de RAM, dar a WSL2 casi toda la memoria (`%UserProfile%\.wslconfig`:
 `[wsl2]` `memory=26GB` `swap=16GB`, luego `wsl --shutdown`) y subir `MEM_LIMIT=20g`.
@@ -212,6 +213,7 @@ hay dos modelos en la GPU al mismo tiempo.
 | `No se pudo cargar pyannote/...` | Falta `HF_TOKEN` o no se aceptaron las condiciones del modelo |
 | GPU: `CUDA driver version is insufficient` | Driver < 580: `TORCH_INDEX_URL=https://download.pytorch.org/whl/cu126` y `docker compose build --no-cache asr diar` |
 | GPU: `no kernel image is available` | GPU anterior a Turing (V100, P100): misma solución cu126 |
+| GPU en Windows: `CUDA driver error: device not ready` / `Failed to create GPU mapping` | Casi siempre, la GPU se quedó sin memoria (en WSL2 aparece así en vez de `CUDA out of memory`). Bajar `ASR_SPLIT_MIN` a 5 o 3 y rehacer con `FORCE=asr`. Si vuelve a fallar enseguida: `wsl --shutdown` y reabrir Docker Desktop |
 | GPU en Windows: `compose file "docker-compose.yml:docker-compose.gpu.yml" ... is invalid` | Falta `COMPOSE_PATH_SEPARATOR=:` en `.env` |
 | `/bin/sh^M: bad interpreter`, `set: Illegal option -` o `pipefail\r` | Scripts con finales CRLF (copia hecha en Windows). `.gitattributes` los fija en LF; en una copia vieja: `sed -i 's/\r$//' *.sh merge/prep.sh` y reconstruir `merge` |
 | `== otra corrida está en curso; esperando turno...` | Normal: hay otra audiencia procesándose. Si nadie está procesando, borrar `data/.lock` |
