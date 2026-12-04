@@ -6,6 +6,7 @@ Con --split-minutes el audio se transcribe en partes cortadas en silencios, lo q
 limita la memoria (necesario en CPU con 16 GB y en GPU con audios de más de 1 h).
 """
 import argparse
+import gc
 import json
 import os
 import re
@@ -23,6 +24,11 @@ from nemo.collections.asr.models import ASRModel, EncDecMultiTaskModel
 # pasados ~20 min; para esos modelos se activa atención local. Canary hace su
 # propio troceo dinámico cuando se transcribe un único archivo.
 LONG_AUDIO_S = 20 * 60
+# Si una parte agota la GPU se reintenta en dos mitades, hasta partes de este largo.
+MIN_RETRY_S = 60
+# Errores de memoria de GPU que se resuelven con partes más cortas. "device not ready" /
+# "Failed to create GPU mapping" es como WSL2 informa que no pudo mapear más memoria.
+GPU_MEM_ERRORS = ("out of memory", "device not ready", "failed to create gpu mapping")
 
 # Algunos modelos (p. ej. stt_es_fastconformer_hybrid_large_pc) entregan "presidenta ,".
 _SPACE_PUNCT = re.compile(r"\s+([,.;:!?…)\]»])")
@@ -56,6 +62,31 @@ def split_points(audio: np.ndarray, sr: int, every_s: float, search_s: float = 5
         target = cut + step
     pts.append(n)
     return pts
+
+
+def gpu_report(split_min: float) -> None:
+    """Una línea con la GPU y el asignador de memoria, para diagnosticar desde el registro."""
+    p = torch.cuda.get_device_properties(0)
+    try:  # API interna de PyTorch: cada bloque de memoria dice si es "expandable"
+        expandable = any(s.get("is_expandable") for s in torch.cuda.memory._snapshot()["segments"])
+        alloc = "expandable_segments ACTIVO" if expandable else "clásico"
+    except Exception:
+        expandable, alloc = False, "?"
+    print(f"GPU: {p.name}, {p.total_memory / 2**30:.1f} GiB, torch {torch.__version__} (CUDA {torch.version.cuda}), "
+          f"asignador {alloc}, partes de {split_min:g} min", file=sys.stderr, flush=True)
+    if expandable:
+        print("!! expandable_segments falla en WSL2 (\"device not ready\"). Revisar que docker-compose.gpu.yml "
+              "fije PYTORCH_ALLOC_CONF=expandable_segments:False.", file=sys.stderr, flush=True)
+
+
+def is_gpu_mem_error(e: Exception) -> bool:
+    return isinstance(e, torch.cuda.OutOfMemoryError) or any(m in str(e).lower() for m in GPU_MEM_ERRORS)
+
+
+def free_gpu() -> None:
+    gc.collect()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
 
 
 def load_model(name: str, device: torch.device) -> ASRModel:
@@ -108,9 +139,21 @@ def main() -> None:
             torch.set_num_threads(threads)
         print(f"Ejecutando en CPU con {torch.get_num_threads()} hilos.", file=sys.stderr)
 
+    if device.type == "cuda":
+        # Asignador clásico aunque la variable de entorno no llegue o cambie de nombre entre
+        # versiones de PyTorch: expandable_segments falla en WSL2 ("device not ready").
+        conf = (os.getenv("PYTORCH_ALLOC_CONF") or os.getenv("PYTORCH_CUDA_ALLOC_CONF") or "").lower()
+        if "expandable_segments:true" not in conf:
+            try:
+                torch.cuda.memory._set_allocator_settings("expandable_segments:False")
+            except Exception as e:  # API interna: si no existe, queda la variable de entorno
+                print(f"(no se pudo fijar el asignador: {e})", file=sys.stderr)
+
     t0 = time.time()
     model = load_model(args.model, device)
     t_load = time.time() - t0
+    if device.type == "cuda":
+        gpu_report(args.split_minutes)
 
     if args.split_minutes > 0 and duration > args.split_minutes * 60:
         pts = split_points(audio, sr, args.split_minutes * 60)
@@ -127,23 +170,44 @@ def main() -> None:
         model.change_subsampling_conv_chunking_factor(1)
 
     t1 = time.time()
-    texts, words, segments = [], [], []
-    if len(pieces) == 1:
-        text, words, segments = transcribe_piece(model, args.audio, kwargs, 0.0)
-        texts.append(text)
-    else:
-        with tempfile.TemporaryDirectory() as tmp:
-            for i, (a, b) in enumerate(pieces, 1):
-                path = str(Path(tmp) / f"parte_{i:03d}.wav")
+    texts, words, segments, done = [], [], [], []
+    with tempfile.TemporaryDirectory() as tmp:
+        def run(a: int, b: int, label: str) -> None:
+            """Transcribe audio[a:b]; si agota la GPU, lo parte en dos en un silencio y reintenta."""
+            if (a, b) == (0, len(audio)):
+                path = args.audio
+            else:
+                path = str(Path(tmp) / f"parte_{label}.wav")
                 sf.write(path, audio[a:b], sr, subtype="PCM_16")
-                tp = time.time()
+            tp = time.time()
+            try:
                 text, w, s = transcribe_piece(model, path, kwargs, a / sr)
+            except RuntimeError as e:
+                if device.type != "cuda" or not is_gpu_mem_error(e) or b - a < 2 * MIN_RETRY_S * sr:
+                    raise
+                msg = str(e).strip().splitlines()[0]
+            else:
                 texts.append(text)
-                words += w
-                segments += s
-                print(f"  parte {i}/{len(pieces)} [{a / sr / 60:5.1f}-{b / sr / 60:5.1f} min] "
-                      f"{time.time() - tp:.0f}s", flush=True)
+                words.extend(w)
+                segments.extend(s)
+                done.append((a, b))
+                if len(pieces) > 1 or label != "1":
+                    print(f"  parte {label}/{len(pieces)} [{a / sr / 60:5.1f}-{b / sr / 60:5.1f} min] "
+                          f"{time.time() - tp:.0f}s", flush=True)
+                return
+            # fuera del except: la excepción ya no retiene tensores y la memoria puede liberarse
+            free_gpu()
+            half = (b - a) / sr / 2
+            mid = a + split_points(audio[a:b], sr, half, min_last_s=half / 2)[1]
+            print(f"  !! parte {label}: {msg}. Se reintenta en dos partes de ~{half / 60:.1f} min "
+                  f"(para evitarlo, bajar ASR_SPLIT_MIN).", flush=True)
+            run(a, mid, label + "a")
+            run(mid, b, label + "b")
+
+        for i, (a, b) in enumerate(pieces, 1):
+            run(a, b, str(i))
     t_asr = time.time() - t1
+    pieces = done
 
     if not words:
         sys.exit("El modelo no devolvió timestamps de palabra; sin ellos no se puede unir con hablantes.")

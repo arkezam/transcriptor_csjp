@@ -137,7 +137,11 @@ DIAR_BACKEND=nemotron FORCE=diar ./run.sh audiencia_0457.mp3
 - Solo pyannote reconoce las voces registradas (sección 6): con los otros dos los hablantes salen
   como HABLANTE_N.
 - Nemotron no admite más de 8 hablantes: si la audiencia puede tener más, usar pyannote o DiariZen.
-- DiariZen fija torch 2.1.1, que no corre en tarjetas RTX 50; ver el bloque Diarización de `.env.example`.
+- DiariZen agrupa en un solo núcleo, y en audiencias de más de 1 h ese paso puede tardar más que
+  todo lo demás (lo imprime como `Clustering.`). `DIARIZEN_STEP=0.2` lo acelera ~4 veces; medir con
+  `evaluar.py` si cambia el error.
+- En GPU, DiariZen usa torch 2.7.1 con CUDA 12.8 (la 2.1.1 que prueba DiariZen no corre en RTX 50);
+  en CPU, 2.1.1.
 - Si Hugging Face pide aceptar condiciones para algún modelo, aceptarlas en su página con la cuenta
   del `HF_TOKEN`.
 
@@ -251,6 +255,9 @@ Whisper también pasa a GPU (float16): la imagen incluye cuBLAS 12 y cuDNN 9 sol
 Cada paso imprime el pico de memoria GPU (`gpu_peak_gb`), útil para confirmar el tamaño de tarjeta.
 `ASR_SPLIT_MIN` sigue haciendo falta en GPU: la primera capa del modelo usa memoria proporcional al
 largo de cada parte, y con partes de 30 min puede agotar 16 GB. Partes de 5 min casi no cuestan tiempo.
+Si aun así una parte agota la GPU, `asr.py` la reintenta partida en dos (hasta partes de 1 min) y lo
+avisa con `!! parte N: ... Se reintenta en dos partes`. Al empezar, el ASR imprime una línea
+`GPU: <tarjeta>, <memoria>, torch <versión> (CUDA <versión>), asignador <clásico|expandable_segments ACTIVO>`.
 
 En Windows con 32 GB de RAM, dar a WSL2 casi toda la memoria (`%UserProfile%\.wslconfig`:
 `[wsl2]` `memory=26GB` `swap=16GB`, luego `wsl --shutdown`) y subir `MEM_LIMIT=20g`.
@@ -269,10 +276,11 @@ hay dos modelos en la GPU al mismo tiempo.
 | `No se pudo cargar pyannote/...` | Falta `HF_TOKEN` o no se aceptaron las condiciones del modelo |
 | GPU: `CUDA driver version is insufficient` | Driver < 580: `TORCH_INDEX_URL=https://download.pytorch.org/whl/cu126` y `docker compose build --no-cache asr diar` |
 | GPU: `no kernel image is available` | GPU anterior a Turing (V100, P100): misma solución cu126 |
-| GPU en Windows: `CUDA driver error: device not ready` / `Failed to create GPU mapping` | El asignador «expandable segments» de PyTorch falla en WSL2. `docker-compose.gpu.yml` ya fija `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False`; confirmar que la copia usada tiene esa línea. Si persiste: bajar `ASR_SPLIT_MIN` a 3, `wsl --shutdown` y reabrir Docker Desktop |
+| GPU en Windows: `CUDA driver error: device not ready` / `Failed to create GPU mapping` | El asignador «expandable segments» de PyTorch falla en WSL2 cuando la memoria de la GPU se acerca al límite. `docker-compose.gpu.yml` fija `PYTORCH_ALLOC_CONF` y `PYTORCH_CUDA_ALLOC_CONF` en `expandable_segments:False`, y `asr.py` lo fuerza también. Si la línea `GPU: ...` del registro dice `expandable_segments ACTIVO`, la copia está desactualizada: actualizar y reconstruir `asr`. Si dice `clásico` y falla igual: bajar `ASR_SPLIT_MIN` a 3, `wsl --shutdown` y reabrir Docker Desktop |
 | GPU en Windows: `compose file "docker-compose.yml:docker-compose.gpu.yml" ... is invalid` | Falta `COMPOSE_PATH_SEPARATOR=:` en `.env` |
 | `/bin/sh^M: bad interpreter`, `set: Illegal option -` o `pipefail\r` | Scripts con finales CRLF (copia hecha en Windows). `.gitattributes` los fija en LF; en una copia vieja: `sed -i 's/\r$//' *.sh merge/prep.sh` y reconstruir `merge` |
-| DiariZen en GPU RTX 50: `no kernel image is available` / `sm_120 is not compatible` | En `.env`: `DIARIZEN_TORCH=2.7.1` y `DIARIZEN_TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128`; `docker compose --profile alternativos build --no-cache diarizen` |
+| DiariZen en GPU: `no kernel image is available` / `sm_120 is not compatible` | Imagen construida con torch 2.1.1. Confirmar que `.env` tiene el perfil GPU (`COMPOSE_FILE` con `docker-compose.gpu.yml`) y `docker compose --profile alternativos build --no-cache diarizen`: el build imprime `torch 2.7.1+cu128` |
+| Build de DiariZen: `inconsistent Name: expected 'jinja2'` / `flit_core` | Copia vieja de `diar/Dockerfile.diarizen`: actualizar el repositorio y reconstruir |
 | `DIAR_BACKEND desconocido` | Valores válidos: `pyannote`, `diarizen`, `nemotron` |
 | `== otra corrida está en curso; esperando turno...` | Normal: hay otra audiencia procesándose. Si nadie está procesando, borrar `data/.lock` |
 | Archivos de `data/` con dueño root | `run.sh` los devuelve al usuario al final; si corres pasos sueltos: `sudo chown -R $USER data` |

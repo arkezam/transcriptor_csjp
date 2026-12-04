@@ -89,6 +89,8 @@ services:
       HF_TOKEN: ${HF_TOKEN:-}
       HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
       DIARIZEN_MODEL: ${DIARIZEN_MODEL:-BUT-FIT/diarizen-wavlm-large-s80-md-v2}
+      DIARIZEN_STEP: ${DIARIZEN_STEP:-0}
+      DIARIZEN_BATCH: ${DIARIZEN_BATCH:-0}
       CPU_THREADS: ${CPU_THREADS:-0}
     volumes:
       - ./data:/data

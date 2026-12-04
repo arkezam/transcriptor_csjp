@@ -16,6 +16,8 @@ x-gpu: &gpu
     # En Windows (Docker Desktop / WSL2), el asignador "expandable segments" de PyTorch usa la memoria
     # virtual de CUDA (cuMemMap/cuMemSetAccess), que allí falla con "CUDA driver error: device not
     # ready / Failed to create GPU mapping". Con False usa el asignador clásico (cudaMalloc).
+    # PyTorch renombró la variable (PYTORCH_CUDA_ALLOC_CONF -> PYTORCH_ALLOC_CONF): se fijan las dos.
+    PYTORCH_ALLOC_CONF: "${PYTORCH_ALLOC_CONF:-expandable_segments:False}"
     PYTORCH_CUDA_ALLOC_CONF: "${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:False}"
 
 services:
@@ -32,7 +34,9 @@ services:
     <<: *gpu
     build:
       args:
-        # torch 2.1.1 con CUDA 12.1. Tarjetas RTX 50: ver .env.example (DIARIZEN_TORCH / DIARIZEN_TORCH_INDEX_URL)
-        DIARIZEN_TORCH_INDEX_URL: ${DIARIZEN_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu121}
+        # DiariZen prueba torch 2.1.1 (CUDA 12.1), que no corre en RTX 50 (Blackwell). 2.7.1 con
+        # CUDA 12.8 corre en todas las NVIDIA desde Turing (RTX 20) hasta RTX 50.
+        DIARIZEN_TORCH: ${DIARIZEN_TORCH:-2.7.1}
+        DIARIZEN_TORCH_INDEX_URL: ${DIARIZEN_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu128}
   nemotron:
     <<: *gpu

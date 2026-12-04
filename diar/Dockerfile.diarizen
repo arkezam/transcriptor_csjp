@@ -4,11 +4,11 @@ FROM python:3.10-slim
 # pyannote 3.x que viene dentro de su repositorio. Imagen propia porque ese fork fija torch 2.1.1
 # y choca con pyannote 4 de la imagen diar. Código MIT; pesos del modelo CC BY-NC 4.0 (no comercial).
 #
-# torch (build args, ver .env.example):
-#   CPU (por defecto)        DIARIZEN_TORCH=2.1.1  DIARIZEN_TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
-#   GPU                      docker-compose.gpu.yml pasa https://download.pytorch.org/whl/cu121
-#   GPU RTX 50 (Blackwell)   torch 2.1.1 no la soporta: DIARIZEN_TORCH=2.7.1 y .../whl/cu128 (no es la
-#                            versión que prueba DiariZen; validar el resultado)
+# torch (build args):
+#   CPU (por defecto)  DIARIZEN_TORCH=2.1.1 (la versión que prueba DiariZen), índice .../whl/cpu
+#   GPU                docker-compose.gpu.yml pasa 2.7.1 y .../whl/cu128: 2.1.1 no corre en RTX 50
+#                      (Blackwell) y 2.7.1 corre en todas desde Turing. No subir de 2.8: torchaudio
+#                      2.9 cambia la lectura de audio (pasa a TorchCodec) que usa el fork de pyannote 3.x.
 ARG DIARIZEN_REF=main
 ARG DIARIZEN_TORCH=2.1.1
 ARG DIARIZEN_TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
@@ -27,8 +27,13 @@ RUN apt-get update \
 RUN git clone --recursive https://github.com/BUTSpeechFIT/DiariZen.git /opt/DiariZen \
  && cd /opt/DiariZen && git checkout "${DIARIZEN_REF}" && git submodule update --init --recursive
 
-# torch primero y fijado por constraint (como en asr/ y diar/), con el numpy que pide DiariZen
-RUN pip install --index-url "${DIARIZEN_TORCH_INDEX_URL}" "torch==${DIARIZEN_TORCH}" "torchaudio==${DIARIZEN_TORCH}" \
+# torch primero y fijado por constraint (como en asr/ y diar/), con el numpy que pide DiariZen.
+# El pip de la imagen 3.10 es viejo y rechaza las dependencias del índice de PyTorch ("inconsistent
+# Name: expected 'jinja2', but metadata has 'Jinja2'"): se actualiza y las dependencias salen de PyPI.
+RUN pip install --upgrade pip \
+ && pip install --index-url "${DIARIZEN_TORCH_INDEX_URL}" --extra-index-url https://pypi.org/simple \
+        "torch==${DIARIZEN_TORCH}" "torchaudio==${DIARIZEN_TORCH}" \
+ && python -c "import torch; print('torch', torch.__version__, 'CUDA', torch.version.cuda)" \
  && printf 'torch==%s\ntorchaudio==%s\nnumpy==1.26.4\n' "${DIARIZEN_TORCH}" "${DIARIZEN_TORCH}" > /constraints.txt
 
 # Pasos de instalación del README de DiariZen, sin herramientas de desarrollo (jupyterlab, pre-commit).

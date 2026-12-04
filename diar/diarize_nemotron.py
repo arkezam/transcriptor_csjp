@@ -24,6 +24,18 @@ STREAMING = {"spkcache_len": 264, "fifo_len": 40, "chunk_len": 340,
              "chunk_right_context": 40, "spkcache_update_period": 300}
 
 
+
+def classic_cuda_allocator() -> None:
+    """Asignador clásico de PyTorch aunque la variable de entorno no llegue o cambie de nombre:
+    expandable_segments falla en WSL2 ("CUDA driver error: device not ready"). Ver asr/asr.py."""
+    conf = (os.getenv("PYTORCH_ALLOC_CONF") or os.getenv("PYTORCH_CUDA_ALLOC_CONF") or "").lower()
+    if "expandable_segments:true" not in conf:
+        try:
+            torch.cuda.memory._set_allocator_settings("expandable_segments:False")
+        except Exception as e:  # API interna: si no existe, queda la variable de entorno
+            print(f"(no se pudo fijar el asignador: {e})", file=sys.stderr)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--audio", required=True, help="WAV 16 kHz mono (salida de prep)")
@@ -48,6 +60,8 @@ def main() -> None:
         if threads > 0:
             torch.set_num_threads(threads)
         print(f"Ejecutando en CPU con {torch.get_num_threads()} hilos.", file=sys.stderr)
+    else:
+        classic_cuda_allocator()
 
     from nemo.collections.asr.models import SortformerEncLabelModel
 
