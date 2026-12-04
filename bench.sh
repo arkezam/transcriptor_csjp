@@ -27,14 +27,19 @@ envval() {  # variable de entorno o, si no está, su valor en .env
   echo "${!1:-$v}"
 }
 SPLIT="$(envval ASR_SPLIT_MIN)"
+case "$(envval DIAR_BACKEND)" in  # el diarizador elegido deja su resultado en otro archivo (ver run.sh)
+  diarizen) DIAR_JSON=diar_diarizen.json ;;
+  nemotron) DIAR_JSON=diar_nemotron.json ;;
+  *)        DIAR_JSON=diar.json ;;
+esac
 
 mem_watch() {  # cada ~2 s: "asr 2.54" / "diar 3.10" (GiB) de los contenedores de este proyecto
   while :; do
     docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' 2>/dev/null | awk '
-      $1 ~ /-(asr|whisper|diar)-run-/ {
+      $1 ~ /-(asr|whisper|diar|diarizen|nemotron)-run-/ {
         v = $2; n = v + 0
         if (v ~ /MiB/) n /= 1024; else if (v ~ /KiB/) n /= 1048576; else if (v !~ /GiB/) n /= 1073741824
-        printf "%s %.2f\n", ($1 ~ /-diar-run-/ ? "diar" : "asr"), n; fflush() }'
+        printf "%s %.2f\n", ($1 ~ /-(diar|diarizen|nemotron)-run-/ ? "diar" : "asr"), n; fflush() }'
     sleep 2
   done
 }
@@ -58,7 +63,7 @@ for M in $MODELOS; do
   ASR_MODEL="$M" FORCE=asr ./run.sh "$IN" "$@" 2>&1 | tee "$log" || rc=$?
   kill "$wp" 2>/dev/null || true; wait "$wp" 2>/dev/null || true
 
-  A="data/work/$ID/asr_$TAG.json"; D="data/work/$ID/diar.json"
+  A="data/work/$ID/asr_$TAG.json"; D="data/work/$ID/$DIAR_JSON"
   if [ "$rc" -ne 0 ]; then
     estado="error $rc"; carga=-; trans=-; rtf=-; pal=-
     [ "$rc" -eq 137 ] && estado="sin memoria (137)"

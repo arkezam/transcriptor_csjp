@@ -6,6 +6,7 @@ data/input/audiencia.mp3
    ├─► asr    Canary-1B-v2, FastConformer-es (NeMo 3.0) o Whisper large-v3 (faster-whisper)
    │                                              → work/<id>/asr_<modelo>.json  palabras con tiempo
    ├─► diar   pyannote Community-1 (4.0.7)        → work/<id>/diar.json          tramos por hablante
+   │          (o DiariZen / Nemotron, sección 4)  → work/<id>/diar_<diarizador>.json
    └─► merge  unión por tiempos                   → output/<id>/<modelo>/transcript.{json,txt}
 ```
 
@@ -112,6 +113,61 @@ docker compose run --rm diar python diarize.py --audio /data/work/X/audio.wav --
 docker compose run --rm merge python merge.py --asr /data/work/X/asr_prueba.json --diar /data/work/X/diar.json --out-dir /data/output/X/prueba
 ```
 
+### Otros diarizadores: DiariZen y Nemotron
+
+Además de pyannote hay dos diarizadores para comparar, elegidos con `DIAR_BACKEND` (en `.env` o
+delante del comando). Ambos escriben el mismo formato que pyannote, así que la unión y el visor
+no cambian:
+
+| `DIAR_BACKEND` | Modelo | Contenedor | Hablantes | Licencia de los pesos |
+|---|---|---|---|---|
+| `pyannote` (por defecto) | pyannote Community-1 | `diar` | `--min/--max/--num-speakers` | CC BY 4.0 |
+| `diarizen` | DiariZen WavLM-large (BUT) | `diarizen` (propio) | `--min/--max/--num-speakers` | **CC BY-NC 4.0** (no comercial) |
+| `nemotron` | NVIDIA Nemotron-3-Diarization | `asr` (NeMo 3.0) | hasta 8; ignora los argumentos | OpenMDW (uso comercial permitido) |
+
+```bash
+docker compose --profile alternativos build diarizen      # solo la primera vez (Nemotron usa la imagen de asr)
+DIAR_BACKEND=diarizen FORCE=diar ./run.sh audiencia_0457.mp3 --min-speakers 3 --max-speakers 9
+DIAR_BACKEND=nemotron FORCE=diar ./run.sh audiencia_0457.mp3
+# → data/output/audiencia_0457/canary-1b-v2__diarizen/  y  .../canary-1b-v2__nemotron/
+```
+- Reutilizan el ASR ya hecho; cada diarizador guarda su resultado aparte
+  (`work/<id>/diar_diarizen.json`, `diar_nemotron.json`) y su corrida en `<modelo>__<diarizador>/`,
+  sin pisar la de pyannote. En el visor aparecen como corridas separadas.
+- Solo pyannote reconoce las voces registradas (sección 6): con los otros dos los hablantes salen
+  como HABLANTE_N.
+- Nemotron no admite más de 8 hablantes: si la audiencia puede tener más, usar pyannote o DiariZen.
+- DiariZen fija torch 2.1.1, que no corre en tarjetas RTX 50; ver el bloque Diarización de `.env.example`.
+- Si Hugging Face pide aceptar condiciones para algún modelo, aceptarlas en su página con la cuenta
+  del `HF_TOKEN`.
+
+### Medir el error de hablantes (`evaluar.py`)
+
+Para decidir qué diarizador usar hace falta una referencia corregida a mano en al menos una
+audiencia (mejor 3 a 5 distintas: con videollamada, con muchas partes, con voces parecidas):
+
+1. Copiar el `transcript.txt` de cualquier corrida a `data/output/<id>/referencia.txt`.
+2. Escuchando en el visor, corregir el nombre de cada línea (`[00:01:14] FISCAL: ...`) y partirla
+   en dos donde habla otra persona (la hora de la línea nueva puede quedar aproximada o vacía:
+   `[] DEFENSA: ...`). Usar siempre el mismo nombre para la misma persona. No hace falta corregir
+   el texto.
+3. Evaluar todas las corridas de esa audiencia:
+```bash
+docker compose run --rm merge python evaluar.py --ref /data/output/audiencia_0457/referencia.txt --detalle
+```
+```
+# forma de la salida (cifras de ejemplo, no medidas)
+corrida                                      comparadas cobertura hablantes error hablante
+canary-1b-v2                                      20006   100,0 %       5/5         4,19 %
+canary-1b-v2__diarizen                            20006   100,0 %       5/5         1,65 %
+```
+El resultado es el **% de palabras con el hablante equivocado** (menor es mejor). Los nombres de la
+referencia se emparejan con los SPEAKER_XX de cada corrida de la forma que más palabras acierta; si
+la corrida parte a una persona en dos, o junta a dos en una, las palabras sobrantes cuentan como
+error. `--detalle` muestra el error por persona y con quién se la confunde. Las palabras se alinean
+por texto, así que también sirve para corridas con otro modelo ASR: «cobertura» dice qué parte de la
+referencia coincidió. Cada evaluación agrega filas a `data/output/<id>/evaluacion.csv`.
+
 ## 5. Salidas
 
 `transcript.txt`
@@ -216,6 +272,8 @@ hay dos modelos en la GPU al mismo tiempo.
 | GPU en Windows: `CUDA driver error: device not ready` / `Failed to create GPU mapping` | El asignador «expandable segments» de PyTorch falla en WSL2. `docker-compose.gpu.yml` ya fija `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False`; confirmar que la copia usada tiene esa línea. Si persiste: bajar `ASR_SPLIT_MIN` a 3, `wsl --shutdown` y reabrir Docker Desktop |
 | GPU en Windows: `compose file "docker-compose.yml:docker-compose.gpu.yml" ... is invalid` | Falta `COMPOSE_PATH_SEPARATOR=:` en `.env` |
 | `/bin/sh^M: bad interpreter`, `set: Illegal option -` o `pipefail\r` | Scripts con finales CRLF (copia hecha en Windows). `.gitattributes` los fija en LF; en una copia vieja: `sed -i 's/\r$//' *.sh merge/prep.sh` y reconstruir `merge` |
+| DiariZen en GPU RTX 50: `no kernel image is available` / `sm_120 is not compatible` | En `.env`: `DIARIZEN_TORCH=2.7.1` y `DIARIZEN_TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128`; `docker compose --profile alternativos build --no-cache diarizen` |
+| `DIAR_BACKEND desconocido` | Valores válidos: `pyannote`, `diarizen`, `nemotron` |
 | `== otra corrida está en curso; esperando turno...` | Normal: hay otra audiencia procesándose. Si nadie está procesando, borrar `data/.lock` |
 | Archivos de `data/` con dueño root | `run.sh` los devuelve al usuario al final; si corres pasos sueltos: `sudo chown -R $USER data` |
 
@@ -226,6 +284,7 @@ docker-compose.yml  docker-compose.gpu.yml  run.sh  bench.sh  .env.example  .git
 asr/    Dockerfile  asr.py                 (modelos NeMo: Canary, FastConformer, Parakeet)
 whisper/ Dockerfile  whisper_asr.py        (Whisper con faster-whisper; misma salida que asr.py)
 diar/   Dockerfile  diarize.py  enroll.py  voices.py
-merge/  Dockerfile  merge.py  prep.sh  test_merge.py   (los tests corren durante el build)
+        Dockerfile.diarizen  diarize_diarizen.py  diarize_nemotron.py  turns.py  test_turns.py
+merge/  Dockerfile  merge.py  prep.sh  evaluar.py  test_merge.py  test_evaluar.py   (los tests corren durante el build)
 data/{input,work,output}   models/   voices/
 ```

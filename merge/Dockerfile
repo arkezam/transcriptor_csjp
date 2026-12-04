@@ -6,5 +6,5 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY prep.sh merge.py test_merge.py ./
-RUN chmod +x prep.sh && python -m unittest -q test_merge
+COPY prep.sh merge.py test_merge.py evaluar.py test_evaluar.py ./
+RUN chmod +x prep.sh && python -m unittest -q test_merge test_evaluar

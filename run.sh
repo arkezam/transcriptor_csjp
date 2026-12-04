@@ -4,8 +4,10 @@
 # Rehacer pasos: FORCE=all ./run.sh ...   o   FORCE=diar ./run.sh ...  (lista separada por comas)
 # Otro modelo ASR sin tocar .env: ASR_MODEL=nvidia/stt_es_fastconformer_hybrid_large_pc ./run.sh ...
 #   (si el nombre contiene "whisper", p. ej. Systran/faster-whisper-large-v3, usa el contenedor whisper)
+# Otro diarizador: DIAR_BACKEND=diarizen ./run.sh ...  (pyannote por defecto | diarizen | nemotron)
 # Los pasos con salida existente se saltan; la unión se rehace siempre (es instantánea).
-# La diarización se comparte entre modelos ASR; cada modelo deja su salida en output/<id>/<modelo>/.
+# La diarización se comparte entre modelos ASR; cada modelo deja su salida en output/<id>/<modelo>/
+# (con otro diarizador: output/<id>/<modelo>__<diarizador>/, y su diarización en work/<id>/diar_<diarizador>.json).
 set -euo pipefail
 # Git Bash (Windows) convierte argumentos como /data/... en C:/Program Files/Git/data/...
 # antes de pasarlos a docker; las rutas son del contenedor, así que se desactiva.
@@ -23,9 +25,20 @@ ID="${IN%.*}"; ID="${ID//[^A-Za-z0-9._-]/_}"
 WORK="/data/work/$ID"
 FORCE="${FORCE:-}"
 DC=(docker compose run --rm)
-ASR_MODEL="${ASR_MODEL:-$( { grep -E '^ASR_MODEL=' .env 2>/dev/null || true; } | tail -1 | cut -d= -f2- | tr -d '\r')}"
-ASR_MODEL="${ASR_MODEL:-nvidia/canary-1b-v2}"
+DCA=(docker compose --profile alternativos run --rm)   # servicios diarizen y nemotron
+envval() {  # variable de entorno o, si no está, su valor en .env
+  local v; v=$( { grep -E "^$1=" .env 2>/dev/null || true; } | tail -1 | cut -d= -f2- | tr -d '\r')
+  echo "${!1:-$v}"
+}
+ASR_MODEL="$(envval ASR_MODEL)"; ASR_MODEL="${ASR_MODEL:-nvidia/canary-1b-v2}"
 TAG="${ASR_MODEL##*/}"; TAG="${TAG%.nemo}"
+DIAR_BACKEND="$(envval DIAR_BACKEND)"; DIAR_BACKEND="${DIAR_BACKEND:-pyannote}"
+case "$DIAR_BACKEND" in
+  pyannote) DIAR_JSON=diar.json;          SUFFIX="";           DIAR_CMD=("${DC[@]}" diar python diarize.py) ;;
+  diarizen) DIAR_JSON=diar_diarizen.json; SUFFIX="__diarizen"; DIAR_CMD=("${DCA[@]}" diarizen python diarize_diarizen.py) ;;
+  nemotron) DIAR_JSON=diar_nemotron.json; SUFFIX="__nemotron"; DIAR_CMD=("${DCA[@]}" nemotron python diarize_nemotron.py) ;;
+  *) echo "DIAR_BACKEND desconocido: $DIAR_BACKEND (usa pyannote, diarizen o nemotron)" >&2; exit 1 ;;
+esac
 
 step() {  # step <nombre> <salida en el host> <comando...>
   local name="$1" out="$2"; shift 2
@@ -69,11 +82,11 @@ case "${ASR_MODEL,,}" in  # Whisper va en su propio contenedor (faster-whisper);
 esac
 step asr "data/work/$ID/asr_$TAG.json" \
   "${ASR_CMD[@]}" --model "$ASR_MODEL" --audio "$WORK/audio.wav" --out "$WORK/asr_$TAG.json"
-step diar "data/work/$ID/diar.json" \
-  "${DC[@]}" diar python diarize.py --audio "$WORK/audio.wav" --out "$WORK/diar.json" "$@"
-OUT="/data/output/$ID/$TAG"
-FORCE=all step merge "data/output/$ID/$TAG/transcript.json" \
-  "${DC[@]}" merge python merge.py --asr "$WORK/asr_$TAG.json" --diar "$WORK/diar.json" --out-dir "$OUT"
+step diar "data/work/$ID/$DIAR_JSON" \
+  "${DIAR_CMD[@]}" --audio "$WORK/audio.wav" --out "$WORK/$DIAR_JSON" "$@"
+RUN_DIR="$ID/$TAG$SUFFIX"
+FORCE=all step merge "data/output/$RUN_DIR/transcript.json" \
+  "${DC[@]}" merge python merge.py --asr "$WORK/asr_$TAG.json" --diar "$WORK/$DIAR_JSON" --out-dir "/data/output/$RUN_DIR"
 
 # Los contenedores escriben como root: devolver la propiedad al usuario del host
 # (en Windows no aplica: Docker Desktop no traslada uid/gid a NTFS)
@@ -82,5 +95,5 @@ case "$(uname -s)" in
   *) "${DC[@]}" merge chown -R "$(id -u):$(id -g)" "$WORK" "/data/output/$ID" >/dev/null ;;
 esac
 
-echo "Listo: data/output/$ID/$TAG/transcript.txt"
+echo "Listo: data/output/$RUN_DIR/transcript.txt"
 echo "Visor: abre visor.html en el navegador y elige la carpeta data"

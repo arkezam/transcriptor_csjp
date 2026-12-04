@@ -1,0 +1,46 @@
+FROM python:3.10-slim
+
+# DiariZen (BUT, https://github.com/BUTSpeechFIT/DiariZen): WavLM + Conformer sobre un fork de
+# pyannote 3.x que viene dentro de su repositorio. Imagen propia porque ese fork fija torch 2.1.1
+# y choca con pyannote 4 de la imagen diar. Código MIT; pesos del modelo CC BY-NC 4.0 (no comercial).
+#
+# torch (build args, ver .env.example):
+#   CPU (por defecto)        DIARIZEN_TORCH=2.1.1  DIARIZEN_TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+#   GPU                      docker-compose.gpu.yml pasa https://download.pytorch.org/whl/cu121
+#   GPU RTX 50 (Blackwell)   torch 2.1.1 no la soporta: DIARIZEN_TORCH=2.7.1 y .../whl/cu128 (no es la
+#                            versión que prueba DiariZen; validar el resultado)
+ARG DIARIZEN_REF=main
+ARG DIARIZEN_TORCH=2.1.1
+ARG DIARIZEN_TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    HF_HOME=/models/hf \
+    MPLCONFIGDIR=/tmp/mpl
+
+# git: clonar DiariZen; build-essential: pesq (en sus requirements) se compila al instalar
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg libsndfile1 git build-essential \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN git clone --recursive https://github.com/BUTSpeechFIT/DiariZen.git /opt/DiariZen \
+ && cd /opt/DiariZen && git checkout "${DIARIZEN_REF}" && git submodule update --init --recursive
+
+# torch primero y fijado por constraint (como en asr/ y diar/), con el numpy que pide DiariZen
+RUN pip install --index-url "${DIARIZEN_TORCH_INDEX_URL}" "torch==${DIARIZEN_TORCH}" "torchaudio==${DIARIZEN_TORCH}" \
+ && printf 'torch==%s\ntorchaudio==%s\nnumpy==1.26.4\n' "${DIARIZEN_TORCH}" "${DIARIZEN_TORCH}" > /constraints.txt
+
+# Pasos de instalación del README de DiariZen, sin herramientas de desarrollo (jupyterlab, pre-commit).
+# El fork de pyannote usa pkg_resources en setup.py: se instala sin aislamiento con setuptools < 81.
+WORKDIR /opt/DiariZen
+RUN grep -v -E '^(jupyterlab|pre-commit)' requirements.txt > /tmp/requirements.txt \
+ && pip install -c /constraints.txt -r /tmp/requirements.txt \
+ && pip install -c /constraints.txt -e . \
+ && pip install "setuptools<81" wheel \
+ && pip install -c /constraints.txt --no-build-isolation -e ./pyannote-audio \
+ && python -c "import diarizen.pipelines.inference, diarizen.models.eend.model_wavlm_conformer"
+
+WORKDIR /app
+COPY turns.py test_turns.py diarize_diarizen.py ./
+RUN python -m unittest -q test_turns

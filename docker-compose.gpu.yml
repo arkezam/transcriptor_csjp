@@ -3,6 +3,7 @@
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
 #   TORCH_INDEX_URL=https://pypi.org/simple
 # y reconstruir: docker compose build asr diar whisper
+# (DiariZen, si se usa: docker compose --profile alternativos build diarizen)
 x-gpu: &gpu
   deploy:
     resources:
@@ -27,3 +28,11 @@ services:
     build:
       args:
         WHISPER_GPU: "1"
+  diarizen:
+    <<: *gpu
+    build:
+      args:
+        # torch 2.1.1 con CUDA 12.1. Tarjetas RTX 50: ver .env.example (DIARIZEN_TORCH / DIARIZEN_TORCH_INDEX_URL)
+        DIARIZEN_TORCH_INDEX_URL: ${DIARIZEN_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu121}
+  nemotron:
+    <<: *gpu

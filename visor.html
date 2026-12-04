@@ -7,7 +7,8 @@
 <!--
   Visor local del MVP: abre este archivo en Chrome/Edge/Firefox y elige la carpeta data/.
   Lee output/<id>/<modelo>/transcript.json (o work/<id>/asr_<modelo>.json si aún no hay
-  diarización), work/<id>/diar.json y el audio (work/<id>/audio.wav o input/<id>.*).
+  diarización), work/<id>/diar.json (o diar_<diarizador>.json para output/<id>/<modelo>__<diarizador>/)
+  y el audio (work/<id>/audio.wav o input/<id>.*).
   No usa internet: los archivos se leen en el navegador y no salen del equipo.
 -->
 <style>
@@ -359,12 +360,15 @@ function indexFiles(files) {
     let m;
     if ((m = p.match(/(?:^|\/)output\/([^/]+)\/([^/]+)\/transcript\.json$/))) run(m[1], m[2]).transcript = f;
     else if ((m = p.match(/(?:^|\/)work\/([^/]+)\/asr_([^/]+)\.json$/))) run(m[1], m[2]).asr = f;
-    else if ((m = p.match(/(?:^|\/)work\/([^/]+)\/diar\.json$/))) of(m[1]).diar = f;
+    else if ((m = p.match(/(?:^|\/)work\/([^/]+)\/diar(?:_([A-Za-z0-9-]+))?\.json$/))) (of(m[1]).diar ||= {})[m[2] || ''] = f;
     else if ((m = p.match(/(?:^|\/)work\/([^/]+)\/audio\.wav$/))) of(m[1]).wav = f;
     else if ((m = p.match(/(?:^|\/)input\/([^/]+)$/)) && AUDIO_EXT.test(m[1])) of(sanitize(m[1].replace(/\.[^.]+$/, ''))).input = f;
   }
   runs = [...map.values()].sort((a, b) => a.id.localeCompare(b.id) || a.tag.localeCompare(b.tag));
-  for (const r of runs) { const x = per[r.id] || {}; r.diar = x.diar; r.audio = x.wav || x.input; }
+  for (const r of runs) {  // "canary-1b-v2__diarizen" usa work/<id>/diar_diarizen.json; sin sufijo, diar.json
+    const x = per[r.id] || {}, b = (r.tag.match(/__([A-Za-z0-9-]+)$/) || [])[1] || '';
+    r.diar = x.diar?.[b]; r.audio = x.wav || x.input;
+  }
   const sel = $('#runSel');
   sel.innerHTML = runs.map((r, k) => `<option value="${k}">${esc(r.id)} · ${esc(r.tag)}${r.transcript ? '' : ' (sin hablantes)'}</option>`).join('');
   sel.hidden = !runs.length;

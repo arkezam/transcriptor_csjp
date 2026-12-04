@@ -68,6 +68,50 @@ services:
       - ./models:/models
       - ./voices:/voices
 
+  # ---- Diarizadores alternativos (DIAR_BACKEND en .env). Perfil "alternativos": no se construyen ni
+  # arrancan con `docker compose build` a secas; run.sh los llama con --profile alternativos.
+
+  # DiariZen (BUT): imagen propia, trae un fork de pyannote 3.x. Pesos CC BY-NC 4.0 (no comercial).
+  # Construir: docker compose --profile alternativos build diarizen
+  diarizen:
+    image: transcripcion/diarizen:latest
+    profiles: [alternativos]
+    build:
+      context: ./diar
+      dockerfile: Dockerfile.diarizen
+      args:
+        DIARIZEN_REF: ${DIARIZEN_REF:-main}
+        DIARIZEN_TORCH: ${DIARIZEN_TORCH:-2.1.1}
+        DIARIZEN_TORCH_INDEX_URL: ${DIARIZEN_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
+    shm_size: 2gb
+    mem_limit: ${MEM_LIMIT:-12g}
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+      DIARIZEN_MODEL: ${DIARIZEN_MODEL:-BUT-FIT/diarizen-wavlm-large-s80-md-v2}
+      CPU_THREADS: ${CPU_THREADS:-0}
+    volumes:
+      - ./data:/data
+      - ./models:/models
+
+  # Nemotron-3-Diarization (NVIDIA): reutiliza la imagen de asr (NeMo 3.0), sin construir nada nuevo.
+  # Los scripts se montan desde ./diar. Requiere haber construido asr.
+  nemotron:
+    image: transcripcion/asr:latest
+    profiles: [alternativos]
+    working_dir: /diar
+    shm_size: 2gb
+    mem_limit: ${MEM_LIMIT:-12g}
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+      NEMOTRON_MODEL: ${NEMOTRON_MODEL:-nvidia/Nemotron-3-Diarization}
+      CPU_THREADS: ${CPU_THREADS:-0}
+    volumes:
+      - ./data:/data
+      - ./models:/models
+      - ./diar:/diar:ro
+
   # También ejecuta prep.sh (conversión a WAV) en run.sh: una sola imagen liviana para ambos pasos.
   merge:
     image: transcripcion/merge:latest
