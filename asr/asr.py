@@ -64,6 +64,26 @@ def split_points(audio: np.ndarray, sr: int, every_s: float, search_s: float = 5
     return pts
 
 
+def keep_classic_allocator() -> None:
+    """Impide que NeMo active expandable_segments, que en WSL2 falla con "CUDA driver error: device
+    not ready / Failed to create GPU mapping".
+
+    El dataloader de Lhotse que usa transcribe() llama a maybe_set_cuda_expandable_segments(True)
+    cada vez que se crea, y eso pisa PYTORCH_CUDA_ALLOC_CONF (NeMo solo lo desactiva con
+    cuda_expandable_segments=False en la configuración del dataloader, que transcribe() no deja pasar).
+    Si alguien pide expandable_segments:True en la variable de entorno, se respeta.
+    """
+    conf = (os.getenv("PYTORCH_ALLOC_CONF") or os.getenv("PYTORCH_CUDA_ALLOC_CONF") or "").lower()
+    if "expandable_segments:true" in conf:
+        return
+    try:
+        from nemo.collections.common.data.lhotse import dataloader as lhotse_dataloader
+        lhotse_dataloader.maybe_set_cuda_expandable_segments = lambda enabled: None
+    except (ImportError, AttributeError) as e:
+        print(f"(no se pudo desactivar expandable_segments en NeMo: {e})", file=sys.stderr)
+    torch.cuda.memory._set_allocator_settings("expandable_segments:False")
+
+
 def gpu_report(split_min: float) -> None:
     """Una línea con la GPU y el asignador de memoria, para diagnosticar desde el registro."""
     p = torch.cuda.get_device_properties(0)
@@ -140,14 +160,7 @@ def main() -> None:
         print(f"Ejecutando en CPU con {torch.get_num_threads()} hilos.", file=sys.stderr)
 
     if device.type == "cuda":
-        # Asignador clásico aunque la variable de entorno no llegue o cambie de nombre entre
-        # versiones de PyTorch: expandable_segments falla en WSL2 ("device not ready").
-        conf = (os.getenv("PYTORCH_ALLOC_CONF") or os.getenv("PYTORCH_CUDA_ALLOC_CONF") or "").lower()
-        if "expandable_segments:true" not in conf:
-            try:
-                torch.cuda.memory._set_allocator_settings("expandable_segments:False")
-            except Exception as e:  # API interna: si no existe, queda la variable de entorno
-                print(f"(no se pudo fijar el asignador: {e})", file=sys.stderr)
+        keep_classic_allocator()
 
     t0 = time.time()
     model = load_model(args.model, device)

@@ -46,6 +46,11 @@ RUN grep -v -E '^(jupyterlab|pre-commit)' requirements.txt > /tmp/requirements.t
  && pip install -c /constraints.txt --no-build-isolation -e ./pyannote-audio \
  && python -c "import diarizen.pipelines.inference, diarizen.models.eend.model_wavlm_conformer"
 
+# Desde torch 2.6, torch.load usa weights_only=True y rechaza los checkpoints de pyannote 3.x
+# ("Unsupported global: torch.torch_version.TorchVersion"). Se vuelve al comportamiento de torch
+# 2.1: los pesos vienen de los repositorios oficiales (BUT-FIT, pyannote) en Hugging Face.
+ENV TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
+
 WORKDIR /app
 COPY turns.py test_turns.py diarize_diarizen.py ./
 RUN python -m unittest -q test_turns

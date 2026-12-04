@@ -96,7 +96,7 @@ services:
       - ./data:/data
       - ./models:/models
 
-  # Nemotron-3-Diarization (NVIDIA): reutiliza la imagen de asr (NeMo 3.0), sin construir nada nuevo.
+  # Nemotron-3-Diarization (NVIDIA): reutiliza la imagen de asr (trae Transformers 5.26, que lo implementa).
   # Los scripts se montan desde ./diar. Requiere haber construido asr.
   nemotron:
     image: transcripcion/asr:latest

@@ -1,16 +1,18 @@
-"""Diarización con NVIDIA Nemotron-3-Diarization (Sortformer, NeMo 3.0) -> mismo JSON que diarize.py.
+"""Diarización con NVIDIA Nemotron-3-Diarization -> mismo JSON que diarize.py.
 
-Corre en la imagen de asr (NeMo 3.0); docker-compose monta ./diar en /diar, así que no hace falta
-otra imagen. Licencia OpenMDW 1.1 (uso comercial permitido).
+Usa la implementación de Hugging Face Transformers (>= 5.26), que ya viene en la imagen de asr:
+NeMo 3.0.0 no carga este modelo (su codificador usa RoPE, que llegó a NeMo después de 3.0.0).
+docker-compose monta ./diar en /diar, así que no hace falta otra imagen.
+Licencia OpenMDW 1.1 (uso comercial permitido).
 Límites: hasta 8 hablantes (el modelo tiene 8 salidas) y no recibe el número de hablantes.
-Audio largo: modo por bloques con la configuración "offline" de la ficha del modelo (30,4 s).
+Audio largo: el modo "offline" recorre la grabación en bloques de 340 tramas (27,2 s) más 40 de
+contexto, con una memoria de hablantes entre bloques; la memoria no crece con la duración.
 Sin identificación de voces registradas: devuelve SPEAKER_XX (ver turns.build_result).
 """
 import argparse
 import os
 import sys
 import time
-from pathlib import Path
 
 import soundfile as sf
 import torch
@@ -19,21 +21,9 @@ from turns import build_result, parse_segment, write_result
 
 DEFAULT_MODEL = "nvidia/Nemotron-3-Diarization"
 MAX_SPEAKERS = 8
-# Ficha del modelo, configuración de latencia muy alta (30,4 s), en bloques de 80 ms
-STREAMING = {"spkcache_len": 264, "fifo_len": 40, "chunk_len": 340,
-             "chunk_right_context": 40, "spkcache_update_period": 300}
-
-
-
-def classic_cuda_allocator() -> None:
-    """Asignador clásico de PyTorch aunque la variable de entorno no llegue o cambie de nombre:
-    expandable_segments falla en WSL2 ("CUDA driver error: device not ready"). Ver asr/asr.py."""
-    conf = (os.getenv("PYTORCH_ALLOC_CONF") or os.getenv("PYTORCH_CUDA_ALLOC_CONF") or "").lower()
-    if "expandable_segments:true" not in conf:
-        try:
-            torch.cuda.memory._set_allocator_settings("expandable_segments:False")
-        except Exception as e:  # API interna: si no existe, queda la variable de entorno
-            print(f"(no se pudo fijar el asignador: {e})", file=sys.stderr)
+# Parámetros del modo offline que se guardan en diar.json (vienen en la configuración del modelo)
+OFFLINE_PARAMS = ("chunk_length", "chunk_right_context", "chunk_left_context", "fifo_length",
+                  "speaker_cache_update_period")
 
 
 def main() -> None:
@@ -60,31 +50,31 @@ def main() -> None:
         if threads > 0:
             torch.set_num_threads(threads)
         print(f"Ejecutando en CPU con {torch.get_num_threads()} hilos.", file=sys.stderr)
-    else:
-        classic_cuda_allocator()
 
-    from nemo.collections.asr.models import SortformerEncLabelModel
+    from transformers import AutoModelForAudioFrameClassification, AutoProcessor
 
     t0 = time.time()
-    if Path(args.model).suffix == ".nemo":
-        model = SortformerEncLabelModel.restore_from(args.model, map_location=device, strict=False)
-    else:
-        model = SortformerEncLabelModel.from_pretrained(args.model, map_location=device)
-    model.eval()
-    for key, value in STREAMING.items():
-        setattr(model.sortformer_modules, key, value)
-    model._check_streaming_parameters()
+    # Descarga a HF_HOME (/models/hf); con HF_HUB_OFFLINE=1 usa solo lo ya descargado.
+    processor = AutoProcessor.from_pretrained(args.model)
+    model = AutoModelForAudioFrameClassification.from_pretrained(args.model).to(device).eval()
     t_load = time.time() - t0
 
+    audio, sr = sf.read(args.audio, dtype="float32")
+    if audio.ndim != 1 or sr != processor.feature_extractor.sampling_rate:
+        sys.exit(f"{args.audio}: se esperaba audio mono de {processor.feature_extractor.sampling_rate} Hz. "
+                 f"Ejecuta prep primero.")
     t1 = time.time()
+    inputs = processor(audio, sampling_rate=sr).to(device, dtype=model.dtype)
     with torch.inference_mode():
-        segments = model.diarize(audio=[args.audio], batch_size=1)
+        logits = model(**inputs).logits  # (1, tramas de 10 ms, 8 hablantes)
+    segments = processor.extract_speaker_dict(logits, inputs.get("attention_mask"))[0]
     t_diar = time.time() - t1
 
-    raw = [parse_segment(s) for s in segments[0]]
+    raw = [parse_segment((s["Start"], s["End"], s["Speaker"])) for s in segments]
+    offline = {k: getattr(model.config, k) for k in OFFLINE_PARAMS if hasattr(model.config, k)}
     result = build_result(
-        raw, pipeline=args.model, audio=args.audio, duration_s=sf.info(args.audio).duration,
-        device=str(device), params={"streaming": STREAMING, "max_speakers": MAX_SPEAKERS},
+        raw, pipeline=args.model, audio=args.audio, duration_s=len(audio) / sr,
+        device=str(device), params={"offline": offline, "max_speakers": MAX_SPEAKERS},
         load_s=t_load, diarize_s=t_diar,
         gpu_peak_gb=round(torch.cuda.max_memory_allocated() / 1e9, 2) if device.type == "cuda" else None,
     )

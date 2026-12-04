@@ -22,18 +22,6 @@ from voices import load_voiceprints, match_speakers
 DEFAULT_PIPELINE = "pyannote/speaker-diarization-community-1"
 
 
-
-def classic_cuda_allocator() -> None:
-    """Asignador clásico de PyTorch aunque la variable de entorno no llegue o cambie de nombre:
-    expandable_segments falla en WSL2 ("CUDA driver error: device not ready"). Ver asr/asr.py."""
-    conf = (os.getenv("PYTORCH_ALLOC_CONF") or os.getenv("PYTORCH_CUDA_ALLOC_CONF") or "").lower()
-    if "expandable_segments:true" not in conf:
-        try:
-            torch.cuda.memory._set_allocator_settings("expandable_segments:False")
-        except Exception as e:  # API interna: si no existe, queda la variable de entorno
-            print(f"(no se pudo fijar el asignador: {e})", file=sys.stderr)
-
-
 def load_pipeline(name: str) -> tuple[Pipeline, torch.device]:
     pipeline = Pipeline.from_pretrained(name, token=os.getenv("HF_TOKEN") or None)
     if pipeline is None:
@@ -45,8 +33,6 @@ def load_pipeline(name: str) -> tuple[Pipeline, torch.device]:
         if threads > 0:
             torch.set_num_threads(threads)
         print(f"Ejecutando en CPU con {torch.get_num_threads()} hilos.", file=sys.stderr)
-    else:
-        classic_cuda_allocator()
     pipeline.to(device)
     return pipeline, device
 

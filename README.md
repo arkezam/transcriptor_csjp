@@ -123,7 +123,7 @@ no cambian:
 |---|---|---|---|---|
 | `pyannote` (por defecto) | pyannote Community-1 | `diar` | `--min/--max/--num-speakers` | CC BY 4.0 |
 | `diarizen` | DiariZen WavLM-large (BUT) | `diarizen` (propio) | `--min/--max/--num-speakers` | **CC BY-NC 4.0** (no comercial) |
-| `nemotron` | NVIDIA Nemotron-3-Diarization | `asr` (NeMo 3.0) | hasta 8; ignora los argumentos | OpenMDW (uso comercial permitido) |
+| `nemotron` | NVIDIA Nemotron-3-Diarization | `asr` (Transformers) | hasta 8; ignora los argumentos | OpenMDW (uso comercial permitido) |
 
 ```bash
 docker compose --profile alternativos build diarizen      # solo la primera vez (Nemotron usa la imagen de asr)
@@ -276,7 +276,7 @@ hay dos modelos en la GPU al mismo tiempo.
 | `No se pudo cargar pyannote/...` | Falta `HF_TOKEN` o no se aceptaron las condiciones del modelo |
 | GPU: `CUDA driver version is insufficient` | Driver < 580: `TORCH_INDEX_URL=https://download.pytorch.org/whl/cu126` y `docker compose build --no-cache asr diar` |
 | GPU: `no kernel image is available` | GPU anterior a Turing (V100, P100): misma solución cu126 |
-| GPU en Windows: `CUDA driver error: device not ready` / `Failed to create GPU mapping` | El asignador «expandable segments» de PyTorch falla en WSL2 cuando la memoria de la GPU se acerca al límite. `docker-compose.gpu.yml` fija `PYTORCH_ALLOC_CONF` y `PYTORCH_CUDA_ALLOC_CONF` en `expandable_segments:False`, y `asr.py` lo fuerza también. Si la línea `GPU: ...` del registro dice `expandable_segments ACTIVO`, la copia está desactualizada: actualizar y reconstruir `asr`. Si dice `clásico` y falla igual: bajar `ASR_SPLIT_MIN` a 3, `wsl --shutdown` y reabrir Docker Desktop |
+| GPU en Windows: `CUDA driver error: device not ready` / `Failed to create GPU mapping` | El asignador «expandable segments» de PyTorch falla en WSL2. NeMo lo activa por su cuenta al transcribir (pisa `PYTORCH_CUDA_ALLOC_CONF`); `asr.py` se lo impide desde esta versión. Si la línea `GPU: ...` del registro no aparece, la imagen es vieja: `docker compose build asr`. Si aparece y falla igual: bajar `ASR_SPLIT_MIN` a 3, `wsl --shutdown` y reabrir Docker Desktop |
 | GPU en Windows: `compose file "docker-compose.yml:docker-compose.gpu.yml" ... is invalid` | Falta `COMPOSE_PATH_SEPARATOR=:` en `.env` |
 | `/bin/sh^M: bad interpreter`, `set: Illegal option -` o `pipefail\r` | Scripts con finales CRLF (copia hecha en Windows). `.gitattributes` los fija en LF; en una copia vieja: `sed -i 's/\r$//' *.sh merge/prep.sh` y reconstruir `merge` |
 | DiariZen en GPU: `no kernel image is available` / `sm_120 is not compatible` | Imagen construida con torch 2.1.1. Confirmar que `.env` tiene el perfil GPU (`COMPOSE_FILE` con `docker-compose.gpu.yml`) y `docker compose --profile alternativos build --no-cache diarizen`: el build imprime `torch 2.7.1+cu128` |
