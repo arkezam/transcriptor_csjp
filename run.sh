@@ -23,7 +23,7 @@ ID="${IN%.*}"; ID="${ID//[^A-Za-z0-9._-]/_}"
 WORK="/data/work/$ID"
 FORCE="${FORCE:-}"
 DC=(docker compose run --rm)
-ASR_MODEL="${ASR_MODEL:-$( { grep -E '^ASR_MODEL=' .env 2>/dev/null || true; } | tail -1 | cut -d= -f2-)}"
+ASR_MODEL="${ASR_MODEL:-$( { grep -E '^ASR_MODEL=' .env 2>/dev/null || true; } | tail -1 | cut -d= -f2- | tr -d '\r')}"
 ASR_MODEL="${ASR_MODEL:-nvidia/canary-1b-v2}"
 TAG="${ASR_MODEL##*/}"; TAG="${TAG%.nemo}"
 
@@ -44,6 +44,22 @@ step() {  # step <nombre> <salida en el host> <comando...>
 }
 
 mkdir -p data/input data/work data/output models voices
+
+# Una corrida a la vez: si dos personas lanzan run.sh al mismo tiempo, la segunda espera su turno
+# en vez de cargar otro modelo en la misma RAM/GPU. mkdir es atómico (sirve en Linux y Git Bash);
+# si el dueño del candado ya no existe (corte de luz, kill -9), se retira.
+LOCK=data/.lock
+until mkdir "$LOCK" 2>/dev/null; do
+  holder=$(cat "$LOCK/pid" 2>/dev/null || true)
+  if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+    echo "== candado huérfano (pid $holder ya no existe): se retira" >&2
+    rm -rf "$LOCK"; continue
+  fi
+  [ -n "${waiting:-}" ] || { echo "== otra corrida está en curso (pid ${holder:-?}); esperando turno..."; waiting=1; }
+  sleep 15
+done
+echo $$ > "$LOCK/pid"
+trap 'rm -rf "$LOCK"' EXIT
 
 step prep "data/work/$ID/audio.wav" \
   "${DC[@]}" merge ./prep.sh "/data/input/$IN" "$WORK/audio.wav"

@@ -23,7 +23,7 @@ LOGS="data/output/$ID/logs"
 mkdir -p "$LOGS"
 
 envval() {  # variable de entorno o, si no está, su valor en .env
-  local v; v=$( { grep -E "^$1=" .env 2>/dev/null || true; } | tail -1 | cut -d= -f2-)
+  local v; v=$( { grep -E "^$1=" .env 2>/dev/null || true; } | tail -1 | cut -d= -f2- | tr -d '\r')
   echo "${!1:-$v}"
 }
 SPLIT="$(envval ASR_SPLIT_MIN)"

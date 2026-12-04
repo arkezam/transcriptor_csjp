@@ -44,8 +44,9 @@ def main() -> None:
     device = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
     compute = args.compute_type or ("float16" if device == "cuda" else "int8")
     threads = int(os.getenv("CPU_THREADS", "0") or 0)
-    if device == "cpu":
-        print(f"Ejecutando en CPU con {threads or os.cpu_count()} hilos ({compute}).", file=sys.stderr)
+    print(f"Ejecutando en {device.upper()}"
+          + (f" con {threads or os.cpu_count()} hilos" if device == "cpu" else "")
+          + f" ({compute}).", file=sys.stderr)
 
     t0 = time.time()
     model = WhisperModel(args.model, device=device, compute_type=compute, cpu_threads=threads,

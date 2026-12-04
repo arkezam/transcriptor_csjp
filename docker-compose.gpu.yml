@@ -1,6 +1,8 @@
-# Se suma al docker-compose.yml cuando hay GPU NVIDIA.
-# En .env: COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
-#          TORCH_INDEX_URL=https://pypi.org/simple   (y reconstruir: docker compose build asr diar)
+# Se suma al docker-compose.yml cuando hay GPU NVIDIA. En .env (ver .env.example, perfil GPU):
+#   COMPOSE_PATH_SEPARATOR=:      (necesario en Windows, donde el separador por defecto es ";")
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
+#   TORCH_INDEX_URL=https://pypi.org/simple
+# y reconstruir: docker compose build asr diar whisper
 x-gpu: &gpu
   deploy:
     resources:
@@ -15,3 +17,8 @@ services:
     <<: *gpu
   diar:
     <<: *gpu
+  whisper:
+    <<: *gpu
+    build:
+      args:
+        WHISPER_GPU: "1"

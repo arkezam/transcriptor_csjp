@@ -1,8 +1,11 @@
 .env
+!.env.example
 data/input/*
 data/work/*
 data/output/*
+data/.lock/
 models/*
 voices/*
 !**/.gitkeep
-.env.example
+__pycache__/
+*.pyc
