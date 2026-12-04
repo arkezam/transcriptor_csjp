@@ -11,6 +11,11 @@ x-gpu: &gpu
           - driver: nvidia
             count: 1
             capabilities: [gpu]
+  environment:
+    # En Windows (Docker Desktop / WSL2), el asignador "expandable segments" de PyTorch usa la memoria
+    # virtual de CUDA (cuMemMap/cuMemSetAccess), que allí falla con "CUDA driver error: device not
+    # ready / Failed to create GPU mapping". Con False usa el asignador clásico (cudaMalloc).
+    PYTORCH_CUDA_ALLOC_CONF: "${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:False}"
 
 services:
   asr:

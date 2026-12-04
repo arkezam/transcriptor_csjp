@@ -213,7 +213,7 @@ hay dos modelos en la GPU al mismo tiempo.
 | `No se pudo cargar pyannote/...` | Falta `HF_TOKEN` o no se aceptaron las condiciones del modelo |
 | GPU: `CUDA driver version is insufficient` | Driver < 580: `TORCH_INDEX_URL=https://download.pytorch.org/whl/cu126` y `docker compose build --no-cache asr diar` |
 | GPU: `no kernel image is available` | GPU anterior a Turing (V100, P100): misma solución cu126 |
-| GPU en Windows: `CUDA driver error: device not ready` / `Failed to create GPU mapping` | Casi siempre, la GPU se quedó sin memoria (en WSL2 aparece así en vez de `CUDA out of memory`). Bajar `ASR_SPLIT_MIN` a 5 o 3 y rehacer con `FORCE=asr`. Si vuelve a fallar enseguida: `wsl --shutdown` y reabrir Docker Desktop |
+| GPU en Windows: `CUDA driver error: device not ready` / `Failed to create GPU mapping` | El asignador «expandable segments» de PyTorch falla en WSL2. `docker-compose.gpu.yml` ya fija `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False`; confirmar que la copia usada tiene esa línea. Si persiste: bajar `ASR_SPLIT_MIN` a 3, `wsl --shutdown` y reabrir Docker Desktop |
 | GPU en Windows: `compose file "docker-compose.yml:docker-compose.gpu.yml" ... is invalid` | Falta `COMPOSE_PATH_SEPARATOR=:` en `.env` |
 | `/bin/sh^M: bad interpreter`, `set: Illegal option -` o `pipefail\r` | Scripts con finales CRLF (copia hecha en Windows). `.gitattributes` los fija en LF; en una copia vieja: `sed -i 's/\r$//' *.sh merge/prep.sh` y reconstruir `merge` |
 | `== otra corrida está en curso; esperando turno...` | Normal: hay otra audiencia procesándose. Si nadie está procesando, borrar `data/.lock` |
