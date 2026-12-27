@@ -1,7 +1,8 @@
 # Worker del portal de actas
 
-Programa que corre en el PC con GPU y atiende la cola del portal. El PC siempre inicia la conexión
-por el túnel WireGuard; nadie entra a él.
+Programa que corre en el PC con GPU y atiende la cola del portal. El worker siempre inicia la
+conexión: por `127.0.0.1` si el portal corre en el mismo PC (el piloto, ver
+[DESPLIEGUE_PC_RYZEN.md](../../DESPLIEGUE_PC_RYZEN.md)), o por el túnel WireGuard si está en otro servidor.
 
 ```
 Servidor (portal)                                   PC con GPU (worker)
