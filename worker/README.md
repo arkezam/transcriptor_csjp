@@ -25,6 +25,11 @@ ANALISIS_IA o REDACCION        ──►
 - **Solo la biblioteca estándar de Python.** Basta el `python3` de Ubuntu: no hay `pip` ni entorno
   virtual que mantener.
 - **No registra lo que se dijo en la audiencia.** El registro solo muestra pasos, tiempos y cifras.
+- **Refuerzo de nombres.** Con cada transcripción el servidor manda los nombres de la audiencia y los
+  términos del glosario. El worker los escribe en `data/worker/<uuid>/frases.txt`, que se borra con la
+  carpeta al entregar, y `asr.py` los refuerza en Canary (`ASR_REFUERZO_ALFA`, 1.0; 0 lo apaga). Es el
+  modo rápido, con un solo candidato: probado con una audiencia de 20 minutos, corrigió los apellidos
+  sin costar tiempo, mientras que la búsqueda en haz tardaba el doble y borraba frases del literal.
 
 ## Qué pasa cuando algo falla
 

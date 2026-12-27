@@ -172,6 +172,7 @@ def merge(asr: dict, diar: dict, max_gap: float = 1.0, max_pause: float = 5.0,
     return {
         "meta": {
             "asr_model": asr.get("model"),
+            "asr_refuerzo": asr.get("refuerzo"),
             "diar_pipeline": diar.get("pipeline"),
             "duration_s": asr.get("duration_s"),
             "params": {"max_gap": max_gap, "max_pause": max_pause,

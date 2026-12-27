@@ -24,6 +24,8 @@ services:
       ASR_MODEL: ${ASR_MODEL:-nvidia/canary-1b-v2}
       ASR_LANG: ${ASR_LANG:-es}
       ASR_SPLIT_MIN: ${ASR_SPLIT_MIN:-10}
+      ASR_REFUERZO_ALFA: ${ASR_REFUERZO_ALFA:-1.0}
+      ASR_FRASES: ${ASR_FRASES:-}
       CPU_THREADS: ${CPU_THREADS:-0}
       HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
     volumes:

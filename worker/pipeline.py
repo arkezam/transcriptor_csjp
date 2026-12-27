@@ -147,6 +147,18 @@ class Compose:
             raise RuntimeError(f"docker {' '.join(argumentos)} terminó con código {r.returncode}: {salida}")
 
 
+def escribir_frases(directorio: Path, frases) -> Path | None:
+    """frases.txt para el refuerzo del ASR: una por línea, sin saltos de línea dentro ni repetidas."""
+    limpias = list(dict.fromkeys(
+        " ".join(str(f).split()) for f in (frases or []) if isinstance(f, str) and f.strip()))
+    destino = directorio / "frases.txt"
+    if not limpias:
+        destino.unlink(missing_ok=True)
+        return None
+    destino.write_text("\n".join(limpias) + "\n", encoding="utf-8")
+    return destino
+
+
 def duracion_wav(path: Path) -> float:
     try:
         with wave.open(str(path), "rb") as w:
@@ -210,8 +222,12 @@ class Pipeline:
             log.info("ASR: ya estaba hecho")
         else:
             servicio, script = ("whisper", "whisper_asr.py") if "whisper" in modelo.lower() else ("asr", "asr.py")
-            self._paso(ctx, "ASR", servicio,
-                       ["python", script, "--model", modelo, "--audio", f"{rel}/audio.wav", "--out", f"{rel}/{asr.name}"])
+            args = ["python", script, "--model", modelo, "--audio", f"{rel}/audio.wav", "--out", f"{rel}/{asr.name}"]
+            frases = escribir_frases(d, trabajo.get("frases") if servicio == "asr" else None)
+            if frases:
+                # Nombres de la audiencia y glosario: se borran con la carpeta del trabajo al entregar
+                args += ["--frases", f"{rel}/{frases.name}"]
+            self._paso(ctx, "ASR", servicio, args)
 
         servicio, script, nombre_json, perfil = DIARIZADORES[self.cfg.diar_backend]
         diar = d / nombre_json

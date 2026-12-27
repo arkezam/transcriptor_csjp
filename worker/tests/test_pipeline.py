@@ -91,6 +91,29 @@ class PipelineTests(unittest.TestCase):
         ])
         self.assertEqual([x[0] for x in self.progreso], ["PREP", "ASR", "DIARIZACION", "UNION"])
 
+    def test_frases_de_refuerzo_van_al_asr_en_un_archivo_del_trabajo(self):
+        p, c = self._pipeline()
+        self._transcribir(p, frases=["Néstor Huaraya", "  Puno ", "Néstor Huaraya", "", "dos\nlíneas", None])
+        rel = f"/data/worker/{UUID}"
+        args = c.llamadas[1][1]
+        self.assertEqual(args[-2:], ["--frases", f"{rel}/frases.txt"])
+        self.assertEqual((p.directorio(UUID) / "frases.txt").read_text(encoding="utf-8"),
+                         "Néstor Huaraya\nPuno\ndos líneas\n")
+
+    def test_sin_frases_no_hay_refuerzo_ni_queda_un_archivo_viejo(self):
+        p, c = self._pipeline()
+        carpeta = p.directorio(UUID)
+        carpeta.mkdir(parents=True)
+        (carpeta / "frases.txt").write_text("de otro intento\n", encoding="utf-8")
+        self._transcribir(p, frases=[])
+        self.assertNotIn("--frases", c.llamadas[1][1])
+        self.assertFalse((carpeta / "frases.txt").exists())
+
+    def test_whisper_no_recibe_frases(self):
+        p, c = self._pipeline(asr_model="Systran/faster-whisper-large-v3")
+        self._transcribir(p, frases=["Puno"])
+        self.assertNotIn("--frases", c.llamadas[1][1])
+
     def test_whisper_y_diarizen_usan_sus_contenedores(self):
         p, c = self._pipeline(asr_model="Systran/faster-whisper-large-v3", diar_backend="diarizen", usar_huellas_voz=False)
         self._transcribir(p, minHablantes=None, maxHablantes=None)

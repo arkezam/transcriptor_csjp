@@ -4,8 +4,10 @@ Por defecto usa nvidia/canary-1b-v2. Cualquier modelo ASR de NeMo con timestamps
 (p. ej. nvidia/parakeet-tdt-0.6b-v3) funciona cambiando --model / ASR_MODEL.
 Con --split-minutes el audio se transcribe en partes cortadas en silencios, lo que
 limita la memoria (necesario en CPU con 16 GB y en GPU con audios de más de 1 h).
+Con --frases (Canary) se refuerzan los nombres y términos de la audiencia.
 """
 import argparse
+import copy
 import gc
 import json
 import os
@@ -18,7 +20,9 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 import torch
+from omegaconf import open_dict
 from nemo.collections.asr.models import ASRModel, EncDecMultiTaskModel
+from nemo.utils import logging as nemo_logging
 
 # FastConformer con atención completa (Parakeet) se degrada o se queda sin memoria
 # pasados ~20 min; para esos modelos se activa atención local. Canary hace su
@@ -117,6 +121,35 @@ def load_model(name: str, device: torch.device) -> ASRModel:
     return model.eval()
 
 
+def read_phrases(path: str) -> list[str]:
+    """Una frase por línea; sin vacías ni repetidas."""
+    if not path:
+        return []
+    p = Path(path)
+    if not p.is_file():
+        sys.exit(f"{path}: no existe el archivo de frases.")
+    return list(dict.fromkeys(" ".join(l.split()) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()))
+
+
+def enable_boosting(model: ASRModel, phrases: list[str], lang: str, alpha: float) -> None:
+    """Refuerzo de frases de NeMo (boosting tree) en modo rápido: búsqueda con un solo candidato.
+
+    Probado con una audiencia de 20 min: con haz 1 corrige los nombres y tarda lo mismo que sin
+    refuerzo; con haz 4 tarda el doble y borra frases enteras del literal. use_triton=False: la
+    versión con Triton necesita un compilador de C que la imagen no trae, y la otra no costó tiempo.
+    """
+    cfg = copy.deepcopy(model.cfg.decoding)
+    with open_dict(cfg):
+        cfg.strategy = "beam"
+        cfg.beam.beam_size = 1
+        cfg.beam.boosting_tree = {"key_phrases_list": phrases, "context_score": 1.0, "depth_scaling": 1.0,
+                                  "source_lang": lang, "use_triton": False}
+        cfg.beam.boosting_tree_alpha = alpha
+    # NeMo imprime la configuración entera, con los nombres: que no queden en los registros
+    with nemo_logging.temp_verbosity(nemo_logging.WARNING):
+        model.change_decoding_strategy(cfg)
+
+
 def transcribe_piece(model: ASRModel, path: str, kwargs: dict, offset: float):
     with torch.inference_mode():
         out = model.transcribe([path], **kwargs)
@@ -145,6 +178,10 @@ def main() -> None:
     ap.add_argument("--lang", default=os.getenv("ASR_LANG", "es"))
     ap.add_argument("--split-minutes", type=float, default=float(os.getenv("ASR_SPLIT_MIN", "0") or 0),
                     help="Partes de N minutos cortadas en silencios (0 = audio completo)")
+    ap.add_argument("--frases", default=os.getenv("ASR_FRASES", ""),
+                    help="Archivo con una frase por línea (nombres, términos) para reforzar en Canary")
+    ap.add_argument("--alfa", type=float, default=float(os.getenv("ASR_REFUERZO_ALFA", "1.0") or 0),
+                    help="Peso del refuerzo de frases (0 = sin refuerzo)")
     args = ap.parse_args()
 
     audio, sr = sf.read(args.audio, dtype="float32")
@@ -178,6 +215,15 @@ def main() -> None:
     kwargs = {"timestamps": True, "batch_size": 1}
     if is_aed:
         kwargs.update(source_lang=args.lang, target_lang=args.lang)
+    phrases = read_phrases(args.frases)
+    boosting = None
+    if phrases and args.alfa > 0:
+        if is_aed:
+            enable_boosting(model, phrases, args.lang, args.alfa)
+            boosting = {"frases": len(phrases), "alfa": args.alfa}
+            print(f"Refuerzo de {len(phrases)} frases (alfa {args.alfa}).", flush=True)
+        else:
+            print("El refuerzo de frases solo está implementado para Canary: se transcribe sin él.", flush=True)
     elif max(b - a for a, b in pieces) / sr > LONG_AUDIO_S:
         model.change_attention_model("rel_pos_local_attn", [256, 256])
         model.change_subsampling_conv_chunking_factor(1)
@@ -237,6 +283,7 @@ def main() -> None:
         "transcribe_s": round(t_asr, 1),
         "rtf": round(t_asr / duration, 4) if duration else None,
         "gpu_peak_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2) if device.type == "cuda" else None,
+        "refuerzo": boosting,
         "text": " ".join(t.strip() for t in texts if t),
         "segments": segments,
         "words": words,
