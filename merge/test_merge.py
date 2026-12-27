@@ -87,6 +87,12 @@ class MergeTests(unittest.TestCase):
         res = merge({"words": [W("hola", 0, 0.5)]}, self.diar([]))
         self.assertEqual(res["utterances"][0]["speaker"], "DESCONOCIDO")
 
+    def test_word_confidence_kept_when_present(self):
+        words = [dict(W("hola", 0, 0.5), prob=0.42), W("mundo", 0.5, 1.0)]
+        res = merge({"words": words}, self.diar([T("A", 0, 1)]))
+        self.assertEqual(res["words"][0]["prob"], 0.42)
+        self.assertNotIn("prob", res["words"][1])
+
     def test_hhmmss(self):
         self.assertEqual(hhmmss(3725.4), "01:02:05")
 

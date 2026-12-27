@@ -54,7 +54,7 @@ def main() -> None:
     ap.add_argument("--min-speakers", type=int)
     ap.add_argument("--max-speakers", type=int)
     ap.add_argument("--voiceprints", default=os.getenv("VOICEPRINTS", "/voices/voiceprints.json"),
-                    help="Huellas registradas con enroll.py (opcional)")
+                    help="Huellas registradas con enroll.py (opcional; vacío: no identificar voces)")
     ap.add_argument("--threshold", type=float, default=float(os.getenv("VOICE_THRESHOLD", "0.5")),
                     help="Similitud coseno mínima para identificar una voz registrada")
     args = ap.parse_args()
@@ -99,11 +99,17 @@ def main() -> None:
         "turns": serialized["diarization"],
         "exclusive_turns": serialized["exclusive_diarization"],
     }
+    # Temporales y renombrado: un corte a mitad no deja archivos a medias que run.sh daría por buenos.
+    # Primero los centroides: si existe el JSON, ya están completos.
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     if centroids is not None:
-        np.savez(out.with_suffix(".npz"), labels=np.array(labels), centroids=centroids)
+        tmp_npz = out.with_name(out.stem + ".part.npz")
+        np.savez(tmp_npz, labels=np.array(labels), centroids=centroids)
+        os.replace(tmp_npz, out.with_suffix(".npz"))
+    tmp = out.with_name(out.name + ".part")
+    tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, out)
 
     print(f"Diarización lista: {len(labels)} hablantes, {len(result['exclusive_turns'])} tramos "
           f"en {t_diar:.0f}s, pico GPU {result['gpu_peak_gb']} GB -> {out}")

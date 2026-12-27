@@ -9,6 +9,7 @@ Solo usa la biblioteca estándar.
 """
 import argparse
 import json
+import os
 from bisect import bisect_right
 from pathlib import Path
 
@@ -179,12 +180,20 @@ def merge(asr: dict, diar: dict, max_gap: float = 1.0, max_pause: float = 5.0,
         "qa": qa,
         "speakers": speakers,
         "utterances": utts,
-        "words": [{k: w[k] for k in ("word", "start", "end", "speaker", "how")} for w in words],
+        # prob: confianza de Whisper por palabra (NeMo no la entrega); el editor subraya las dudosas
+        "words": [{k: w[k] for k in ("word", "start", "end", "speaker", "how", "prob") if k in w} for w in words],
     }
 
 
 def to_text(result: dict) -> str:
     return "\n".join(f"[{hhmmss(u['start'])}] {u['speaker']}: {u['text']}" for u in result["utterances"]) + "\n"
+
+
+def escribir(path: Path, texto: str) -> None:
+    """Temporal y renombrado: un corte a mitad no deja un archivo a medias que pase por bueno."""
+    tmp = path.with_name(path.name + ".part")
+    tmp.write_text(texto, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def main() -> None:
@@ -204,8 +213,9 @@ def main() -> None:
 
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "transcript.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    (out / "transcript.txt").write_text(to_text(result), encoding="utf-8")
+    # El .txt primero: si existe transcript.json (lo que lee el worker), los dos están completos
+    escribir(out / "transcript.txt", to_text(result))
+    escribir(out / "transcript.json", json.dumps(result, ensure_ascii=False, indent=1))
 
     qa = result["qa"]
     print(f"Unión lista: {len(result['utterances'])} intervenciones, {len(result['speakers'])} hablantes -> {out}")

@@ -262,8 +262,11 @@ avisa con `!! parte N: ... Se reintenta en dos partes`. Al empezar, el ASR impri
 En Windows con 32 GB de RAM, dar a WSL2 casi toda la memoria (`%UserProfile%\.wslconfig`:
 `[wsl2]` `memory=26GB` `swap=16GB`, luego `wsl --shutdown`) y subir `MEM_LIMIT=20g`.
 
-Si dos personas lanzan `run.sh` a la vez, la segunda espera su turno (candado `data/.lock`): nunca
-hay dos modelos en la GPU al mismo tiempo.
+Si dos personas lanzan `run.sh` a la vez, o el worker (sección 10) está procesando una audiencia, la
+segunda espera su turno: nunca hay dos modelos en la GPU al mismo tiempo. En Linux el candado es
+`flock` sobre `data/.pipeline.lock`, que el sistema suelta solo si el proceso muere; en Git Bash, que
+no trae `flock`, es la carpeta `data/.lock` con el número de proceso. `run.sh` también detiene el LLM
+del worker si quedó cargado.
 
 ## 9. Problemas comunes
 
@@ -282,8 +285,17 @@ hay dos modelos en la GPU al mismo tiempo.
 | DiariZen en GPU: `no kernel image is available` / `sm_120 is not compatible` | Imagen construida con torch 2.1.1. Confirmar que `.env` tiene el perfil GPU (`COMPOSE_FILE` con `docker-compose.gpu.yml`) y `docker compose --profile alternativos build --no-cache diarizen`: el build imprime `torch 2.7.1+cu128` |
 | Build de DiariZen: `inconsistent Name: expected 'jinja2'` / `flit_core` | Copia vieja de `diar/Dockerfile.diarizen`: actualizar el repositorio y reconstruir |
 | `DIAR_BACKEND desconocido` | Valores válidos: `pyannote`, `diarizen`, `nemotron` |
-| `== otra corrida está en curso; esperando turno...` | Normal: hay otra audiencia procesándose. Si nadie está procesando, borrar `data/.lock` |
+| `== otra corrida o el worker usa el pipeline; esperando turno...` | Normal: hay otra audiencia procesándose (`journalctl -u transcriptor-worker` muestra si es el worker). En Git Bash el mensaje es `otra corrida está en curso`; si nadie está procesando, borrar `data/.lock` |
+| Se cortó la luz a mitad de un paso | Nada que hacer: cada paso escribe en un `.part` y lo renombra al terminar, así la siguiente corrida rehace el paso cortado en vez de aceptar un archivo a medias. Los `.part` que queden se pueden borrar |
 | Archivos de `data/` con dueño root | `run.sh` los devuelve al usuario al final; si corres pasos sueltos: `sudo chown -R $USER data` |
+
+## 10. Worker conectado al portal
+
+En producción nadie lanza `run.sh`: el worker (`worker/`) consulta la cola del portal de actas,
+descarga cada audio, corre estos mismos pasos y devuelve `transcript.json`. Después de que Relatoría
+confirma las voces, también clasifica los actos y redacta los resúmenes con un LLM local (llama.cpp,
+servicio `llm` de `docker-compose.yml`). Corre como servicio de systemd y siempre inicia él la
+conexión. Instalación y funcionamiento: [worker/README.md](worker/README.md).
 
 ## Estructura
 
@@ -294,5 +306,6 @@ whisper/ Dockerfile  whisper_asr.py        (Whisper con faster-whisper; misma sa
 diar/   Dockerfile  diarize.py  enroll.py  voices.py
         Dockerfile.diarizen  diarize_diarizen.py  diarize_nemotron.py  turns.py  test_turns.py
 merge/  Dockerfile  merge.py  prep.sh  evaluar.py  test_merge.py  test_evaluar.py   (los tests corren durante el build)
-data/{input,work,output}   models/   voices/
+worker/ worker del portal: cola, pipeline y LLM (python3 -m worker; ver worker/README.md)
+data/{input,work,output}   data/worker/<uuid>/ (trabajos del portal)   models/  models/llm/   voices/
 ```

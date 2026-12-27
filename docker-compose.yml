@@ -114,6 +114,27 @@ services:
       - ./models:/models
       - ./diar:/diar:ro
 
+  # ---- LLM local (llama.cpp) para clasificar actos y redactar resúmenes. Perfil "llm": no se construye
+  # ni arranca con `docker compose build` o `run.sh`. Lo levanta el worker (worker/README.md) con
+  # `docker compose --profile llm up -d llm` y lo detiene antes de transcribir: nunca comparte la GPU
+  # con asr ni diar. Solo escucha en 127.0.0.1 del PC: no es accesible desde la red.
+  # El archivo GGUF va en models/llm/ y su nombre en LLM_ARCHIVO (.env). Con la GPU se usa la imagen
+  # CUDA (docker-compose.gpu.yml); en CPU, -ngl se ignora.
+  llm:
+    image: ${LLM_IMAGEN:-ghcr.io/ggml-org/llama.cpp:server}
+    profiles: [llm]
+    command: >-
+      -m /models/llm/${LLM_ARCHIVO:-modelo.gguf}
+      -c ${LLM_CONTEXTO:-32768}
+      -ngl ${LLM_CAPAS_GPU:-99}
+      -np 1 --jinja
+      --host 0.0.0.0 --port 8080
+    mem_limit: ${MEM_LIMIT:-12g}
+    ports:
+      - "127.0.0.1:${LLM_PUERTO:-8081}:8080"
+    volumes:
+      - ./models:/models:ro
+
   # También ejecuta prep.sh (conversión a WAV) en run.sh: una sola imagen liviana para ambos pasos.
   merge:
     image: transcripcion/merge:latest

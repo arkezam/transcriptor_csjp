@@ -9,3 +9,6 @@ voices/*
 !**/.gitkeep
 __pycache__/
 *.pyc
+data/worker/
+data/.pipeline.lock
+worker/worker.env

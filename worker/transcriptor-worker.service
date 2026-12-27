@@ -1,0 +1,22 @@
+# Plantilla: worker/instalar.sh reemplaza @USUARIO@ y @PIPELINE@ y la copia a /etc/systemd/system/.
+[Unit]
+Description=Worker de transcripción del portal de actas
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User=@USUARIO@
+WorkingDirectory=@PIPELINE@
+EnvironmentFile=@PIPELINE@/worker/worker.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m worker
+Restart=always
+RestartSec=15
+# SIGTERM solo al worker: corta el contenedor en curso y devuelve el trabajo a la cola antes de salir
+KillMode=mixed
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

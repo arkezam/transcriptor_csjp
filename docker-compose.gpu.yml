@@ -40,3 +40,8 @@ services:
         DIARIZEN_TORCH_INDEX_URL: ${DIARIZEN_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu128}
   nemotron:
     <<: *gpu
+  # llama.cpp con CUDA. Fijar la etiqueta con la versión probada en la fase 0 (p. ej. server-cuda-bNNNN)
+  # y comprobar en `docker compose --profile llm logs llm` que carga todas las capas en la GPU.
+  llm:
+    <<: *gpu
+    image: ${LLM_IMAGEN_GPU:-ghcr.io/ggml-org/llama.cpp:server-cuda}

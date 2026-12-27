@@ -6,6 +6,7 @@ Con Community-1 se hace aquí: se comparan los centroides que devuelve el pipeli
 MISMO pipeline, de modo que ambos viven en el mismo espacio.
 """
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -17,8 +18,11 @@ def _normalize(x: np.ndarray) -> np.ndarray:
 
 
 def load_voiceprints(path: str | Path) -> dict[str, np.ndarray]:
+    """Huellas registradas, o {} si no hay archivo. Ruta vacía: no identificar (así lo pide el worker)."""
+    if not str(path).strip():
+        return {}
     p = Path(path)
-    if not p.exists():
+    if not p.is_file():
         return {}
     data = json.loads(p.read_text(encoding="utf-8"))
     return {name: np.asarray(v["embedding"], dtype=np.float32) for name, v in data.items()}
@@ -37,8 +41,11 @@ def save_voiceprint(path: str | Path, name: str, embedding: np.ndarray, source: 
         entry.update(embedding=emb.tolist(), n=n + 1, sources=entry["sources"] + [source])
     else:
         data[name] = {"embedding": emb.tolist(), "n": 1, "sources": [source]}
+    # Temporal y renombrado: un corte a mitad no corrompe las huellas ya registradas
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp = p.with_name(p.name + ".part")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, p)
 
 
 def match_speakers(labels: list[str], centroids: np.ndarray, voiceprints: dict[str, np.ndarray],

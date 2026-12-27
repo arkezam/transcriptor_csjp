@@ -241,8 +241,12 @@ def main() -> None:
         "segments": segments,
         "words": words,
     }
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    # Temporal y renombrado: un corte a mitad no deja un JSON a medias que run.sh daría por bueno
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".part")
+    tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, out)
     print(f"ASR listo: {len(words)} palabras, {duration / 60:.1f} min de audio en {t_asr / 60:.1f} min "
           f"(RTF {result['rtf']}, {len(pieces)} parte(s)), pico GPU {result['gpu_peak_gb']} GB -> {args.out}")
 

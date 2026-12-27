@@ -5,6 +5,7 @@ Convierte una lista de tramos {"start", "end", "speaker"} al mismo JSON que escr
 se importa en imágenes distintas (DiariZen con Python 3.10, NeMo con 3.12).
 """
 import json
+import os
 import re
 from pathlib import Path
 
@@ -108,9 +109,12 @@ def build_result(raw_turns: list[dict], *, pipeline: str, audio: str, duration_s
 
 
 def write_result(result: dict, out: str) -> None:
+    # Temporal y renombrado: un corte a mitad no deja un JSON a medias que run.sh daría por bueno
     p = Path(out)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp = p.with_name(p.name + ".part")
+    tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, p)
     print(f"Diarización lista ({result['pipeline']}): {len(result['speakers'])} hablantes, "
           f"{len(result['exclusive_turns'])} tramos en {result['diarize_s']:.0f}s, "
           f"pico GPU {result['gpu_peak_gb']} GB -> {out}")
