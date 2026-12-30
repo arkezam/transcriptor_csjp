@@ -4,6 +4,7 @@ Whisper respeta el idioma pedido (ASR_LANG) y en CPU corre cuantizado (int8).
 Modelos: un repositorio de Hugging Face en formato CTranslate2, p. ej.
 Systran/faster-whisper-large-v3 (por defecto). El audio se procesa en ventanas de 30 s,
 así que la memoria no crece con la duración y no hace falta partirlo (ASR_SPLIT_MIN no aplica).
+Con --frases recibe como pista los nombres y términos de la audiencia (ver hotwords.py).
 """
 import argparse
 import json
@@ -16,6 +17,8 @@ from pathlib import Path
 import ctranslate2
 import soundfile as sf
 from faster_whisper import BatchedInferencePipeline, WhisperModel
+
+from hotwords import read_phrases, select
 
 
 def main() -> None:
@@ -34,7 +37,12 @@ def main() -> None:
     # 4 tramos de 20-36 s con habla (168 palabras de Canary).
     ap.add_argument("--batch-size", type=int, default=int(os.getenv("WHISPER_BATCH", "4") or 0),
                     help="Tramos por lote (4 por defecto); 0 = modo secuencial")
+    ap.add_argument("--frases", default=os.getenv("ASR_FRASES", ""),
+                    help="Archivo con una frase por línea (nombres, términos) que se da como pista")
+    ap.add_argument("--hotwords-tokens", type=int, default=int(os.getenv("WHISPER_HOTWORDS_TOKENS", "150") or 0),
+                    help="Tope de tokens de la pista (0 = sin pista)")
     args = ap.parse_args()
+    phrases = read_phrases(args.frases)
 
     audio, sr = sf.read(args.audio, dtype="float32")
     if sr != 16000 or audio.ndim != 1:
@@ -53,6 +61,15 @@ def main() -> None:
                          local_files_only=os.getenv("HF_HUB_OFFLINE", "0") == "1")
     t_load = time.time() - t0
 
+    def count_tokens(text: str) -> int:
+        return len(model.hf_tokenizer.encode(" " + text, add_special_tokens=False).ids)
+
+    chosen = select(phrases, count_tokens, args.hotwords_tokens)
+    hotwords = ", ".join(chosen) or None
+    boosting = {"frases": len(chosen), "tokens": count_tokens(hotwords)} if hotwords else None
+    if boosting:  # solo cifras: los nombres no deben quedar en los registros
+        print(f"Pista con {len(chosen)} de {len(phrases)} frases ({boosting['tokens']} tokens).", flush=True)
+
     t1 = time.time()
     # vad_filter: Silero VAD salta los silencios (Whisper tiende a inventar texto en ellos); por eso
     # no hace falta además descartar ventanas "sin voz" (no_speech_threshold=None), que con voz de
@@ -60,7 +77,7 @@ def main() -> None:
     # condition_on_previous_text=False: evita que un error o una repetición se arrastre a
     # las ventanas siguientes, frecuente en audios largos.
     common = dict(language=args.lang, task="transcribe", beam_size=args.beam_size,
-                  word_timestamps=True, condition_on_previous_text=False)
+                  word_timestamps=True, condition_on_previous_text=False, hotwords=hotwords)
     if args.batch_size > 0:
         segments, _ = BatchedInferencePipeline(model=model).transcribe(
             audio, batch_size=args.batch_size, **common)
@@ -103,6 +120,7 @@ def main() -> None:
         "compute_type": compute,
         "beam_size": args.beam_size,
         "batch_size": args.batch_size,
+        "refuerzo": boosting,
         "pieces_s": [[0.0, round(duration, 2)]],
         "load_s": round(t_load, 1),
         "transcribe_s": round(t_asr, 1),

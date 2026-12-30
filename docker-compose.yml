@@ -48,6 +48,8 @@ services:
       WHISPER_COMPUTE: ${WHISPER_COMPUTE:-}
       WHISPER_BEAM: ${WHISPER_BEAM:-1}
       WHISPER_BATCH: ${WHISPER_BATCH:-4}
+      WHISPER_HOTWORDS_TOKENS: ${WHISPER_HOTWORDS_TOKENS:-150}
+      ASR_FRASES: ${ASR_FRASES:-}
     volumes:
       - ./data:/data
       - ./models:/models

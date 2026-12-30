@@ -57,7 +57,7 @@ cp /ruta/audiencia_0457.mp3 data/input/
 - Cada paso imprime su tiempo y su RTF (tiempo de proceso / duración del audio). En CPU, el ASR
   transcribe en partes de N min cortadas en silencios (`ASR_SPLIT_MIN`, 3 en `.env.example`) para
   no pasar de la RAM.
-- Para reforzar nombres y términos en Canary, escribirlos uno por línea en `data/frases.txt` y
+- Para reforzar nombres y términos en Canary o Whisper, escribirlos uno por línea en `data/frases.txt` y
   correr `ASR_FRASES=/data/frases.txt ./run.sh ...` (ruta vista desde el contenedor). El worker lo
   hace solo con los nombres de cada audiencia. Es el modo rápido: no cuesta tiempo.
 

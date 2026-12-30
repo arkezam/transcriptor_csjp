@@ -223,7 +223,7 @@ class Pipeline:
         else:
             servicio, script = ("whisper", "whisper_asr.py") if "whisper" in modelo.lower() else ("asr", "asr.py")
             args = ["python", script, "--model", modelo, "--audio", f"{rel}/audio.wav", "--out", f"{rel}/{asr.name}"]
-            frases = escribir_frases(d, trabajo.get("frases") if servicio == "asr" else None)
+            frases = escribir_frases(d, trabajo.get("frases"))
             if frases:
                 # Nombres de la audiencia y glosario: se borran con la carpeta del trabajo al entregar
                 args += ["--frases", f"{rel}/{frases.name}"]

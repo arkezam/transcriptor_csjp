@@ -18,4 +18,5 @@ RUN pip install "faster-whisper==${FASTER_WHISPER_VERSION}" soundfile \
  && if [ "$WHISPER_GPU" = 1 ]; then pip install ${WHISPER_CUDA_LIBS}; fi
 
 WORKDIR /app
-COPY whisper_asr.py .
+COPY whisper_asr.py hotwords.py test_hotwords.py ./
+RUN python -m unittest -q test_hotwords

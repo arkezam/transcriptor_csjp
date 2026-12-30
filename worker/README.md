@@ -31,6 +31,9 @@ ANALISIS_IA o REDACCION        ──►
   carpeta al entregar, y `asr.py` los refuerza en Canary (`ASR_REFUERZO_ALFA`, 1.0; 0 lo apaga). Es el
   modo rápido, con un solo candidato: probado con una audiencia de 20 minutos, corrigió los apellidos
   sin costar tiempo, mientras que la búsqueda en haz tardaba el doble y borraba frases del literal.
+  Con Whisper las mismas frases van como pista (`WHISPER_HOTWORDS_TOKENS`, 150; 0 la apaga). La pista
+  ocupa parte de los 448 tokens que Whisper tiene por tramo: por eso solo entran nombres completos y
+  términos, sin repetir palabras. Probado solo con audio sintético: falta medirlo con una audiencia.
 
 ## Qué pasa cuando algo falla
 
@@ -106,9 +109,10 @@ El instalador revisa el grupo `docker`, Python y systemd, deja `worker.env` legi
 usuario, corre el diagnóstico e instala `transcriptor-worker.service`.
 
 **6. Que WSL arranque con Windows.** El servicio vive dentro de WSL, que solo se inicia cuando algo
-lo llama. En PowerShell como administrador, en Windows:
+lo llama. En PowerShell como administrador, en Windows (cambia `Ubuntu` por el nombre que muestra
+`wsl -l -v` si es otro):
 ```powershell
-$a = New-ScheduledTaskAction -Execute "wsl.exe" -Argument "-d Ubuntu-24.04 --exec sleep infinity"
+$a = New-ScheduledTaskAction -Execute "wsl.exe" -Argument "-d Ubuntu --exec sleep infinity"
 $t = New-ScheduledTaskTrigger -AtStartup
 Register-ScheduledTask -TaskName "WSL worker" -Action $a -Trigger $t -User "$env:USERNAME" -Password "<tu clave>" -RunLevel Highest
 ```

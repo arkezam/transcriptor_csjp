@@ -109,10 +109,11 @@ class PipelineTests(unittest.TestCase):
         self.assertNotIn("--frases", c.llamadas[1][1])
         self.assertFalse((carpeta / "frases.txt").exists())
 
-    def test_whisper_no_recibe_frases(self):
+    def test_whisper_tambien_recibe_las_frases(self):
         p, c = self._pipeline(asr_model="Systran/faster-whisper-large-v3")
         self._transcribir(p, frases=["Puno"])
-        self.assertNotIn("--frases", c.llamadas[1][1])
+        self.assertEqual(c.llamadas[1][0], "whisper")
+        self.assertEqual(c.llamadas[1][1][-2:], ["--frases", f"/data/worker/{UUID}/frases.txt"])
 
     def test_whisper_y_diarizen_usan_sus_contenedores(self):
         p, c = self._pipeline(asr_model="Systran/faster-whisper-large-v3", diar_backend="diarizen", usar_huellas_voz=False)
